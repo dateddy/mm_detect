@@ -4,6 +4,7 @@
 import argparse
 import json
 import logging
+import math
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,6 @@ from torch.utils.data import DataLoader
 
 from mmd_core.evaluation.metrics import compute_all_metrics, find_best_threshold, log_metrics_to_file
 from mmd_core.losses.combined_loss import CombinedLoss
-from mmd_core.models.full_model import MultimodalMisinfoDetector
 from mmd_core.training.early_stopping import EarlyStopping
 from mmd_core.training.optim import build_optimizer_phase1
 from mmd_core.training.scheduler import get_scheduler
@@ -36,7 +36,7 @@ class Trainer:
 
     def __init__(
         self,
-        model: MultimodalMisinfoDetector,
+        model: torch.nn.Module,
         train_loader: DataLoader,
         val_loader: DataLoader,
         loss_fn: CombinedLoss,
@@ -49,7 +49,7 @@ class Trainer:
         Initialize trainer.
 
         Args:
-            model: MultimodalMisinfoDetector instance.
+            model: Any mmd_core model returning an output dict with 'logits'.
             train_loader: Training data loader.
             val_loader: Validation data loader.
             loss_fn: CombinedLoss instance.
@@ -79,9 +79,13 @@ class Trainer:
         self.optimizer, _ = build_optimizer_phase1(self.model, self.loss_fn, config)
 
 
+        # Gradient accumulation: one optimizer/scheduler step per
+        # `accumulation_steps` micro-batches (1 = step every batch).
+        self.accumulation_steps = max(1, int(config["training"].get("accumulation_steps", 1)))
+
         # Initialize scheduler (step-based warmup + cosine decay)
         total_steps = (
-            len(train_loader)
+            math.ceil(len(train_loader) / self.accumulation_steps)
             * config["training"]["max_epochs"]
         )
         self.scheduler = get_scheduler(
@@ -464,6 +468,12 @@ class Trainer:
         self.logger.info("=" * 70)
 
 
+    def _scale_for_accumulation(self, loss: torch.Tensor) -> torch.Tensor:
+        """Divide the loss by accumulation_steps so accumulated gradients average."""
+        if self.accumulation_steps == 1:
+            return loss
+        return loss / self.accumulation_steps
+
     def train_epoch(self, epoch: int) -> dict[str, float]:
         """
         Run one training epoch.
@@ -529,8 +539,7 @@ class Trainer:
                     loss = loss_dict["loss"]
 
                 # Backward pass
-                self.scaler.scale(loss).backward()
-                self.scaler.unscale_(self.optimizer)
+                self.scaler.scale(self._scale_for_accumulation(loss)).backward()
             else:
                 output = self.model(batch)
                 loss_dict = self.criterion(
@@ -547,7 +556,7 @@ class Trainer:
                     output_dict=output,
                 )
                 loss = loss_dict["loss"]
-                loss.backward()
+                self._scale_for_accumulation(loss).backward()
 
             # Diagnostic logging: embedding norm and similarity (only for multimodal mode)
             output_is_multimodal = output.get("is_multimodal", False)
@@ -569,22 +578,30 @@ class Trainer:
                         diag_msg += f" | tau={loss_dict['temperature'].item():.4f}"
                     self.logger.info(diag_msg)
 
-            # Gradient clipping
-            torch.nn.utils.clip_grad_norm_(
-                self.model.parameters(),
-                max_norm=self.config["training"].get("gradient_clip", 1.0),
+            is_update_step = (
+                (batch_idx + 1) % self.accumulation_steps == 0
+                or (batch_idx + 1) == len(self.train_loader)
             )
+            if is_update_step:
+                if self.mixed_precision:
+                    self.scaler.unscale_(self.optimizer)
 
-            # Optimizer step
-            if self.mixed_precision:
-                self.scaler.step(self.optimizer)
-                self.scaler.update()
-            else:
-                self.optimizer.step()
+                # Gradient clipping
+                torch.nn.utils.clip_grad_norm_(
+                    self.model.parameters(),
+                    max_norm=self.config["training"].get("gradient_clip", 1.0),
+                )
 
-            self.optimizer.zero_grad()
-            self.scheduler.step()
-            self.global_step += 1
+                # Optimizer step
+                if self.mixed_precision:
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                else:
+                    self.optimizer.step()
+
+                self.optimizer.zero_grad()
+                self.scheduler.step()
+                self.global_step += 1
 
             # Accumulate losses
             total_loss += loss.item()
@@ -1049,6 +1066,8 @@ def train():
         )
 
     # Build model
+    from mmd_core.models.full_model import MultimodalMisinfoDetector
+
     model = MultimodalMisinfoDetector(
         text_model_name=config["encoders"]["text_encoder"],
         image_model_name=config["encoders"]["image_encoder"],
