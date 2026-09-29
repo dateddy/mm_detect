@@ -134,11 +134,10 @@ def build_tokenizer(config: dict):
         return None
     from transformers import AutoTokenizer
 
-    name = config["model"]["text_model_name"]
-    try:
-        return AutoTokenizer.from_pretrained(name, local_files_only=True)
-    except OSError:
-        return AutoTokenizer.from_pretrained(name)
+    # No local_files_only: a cached snapshot can hold weights without vocab
+    # files, and PhoBERT then fails deep inside its tokenizer. Offline runs are
+    # controlled with HF_HUB_OFFLINE=1 instead.
+    return AutoTokenizer.from_pretrained(config["model"]["text_model_name"])
 
 
 def build_image_transforms(image_size: int = 224) -> Dict[str, transforms.Compose]:

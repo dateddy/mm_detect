@@ -181,6 +181,15 @@ pyyaml>=6.0
 
 ## Quickstart
 
+The shared model code lives in `mmd_core/`; each dataset is a project under `projects/`.
+Commands below are for the Vietnamese Facebook Ads project and are run from `projects/fb_ads_vn/`
+(the training scripts also work from any directory; relative config paths resolve against the project).
+
+```bash
+pip install -e .          # installs mmd_core
+cd projects/fb_ads_vn
+```
+
 ### 1. Prepare data
 
 ```bash
@@ -206,7 +215,11 @@ python scripts/extract_embeddings.py \
 
 ```bash
 python scripts/train.py --config configs/base.yaml
+python scripts/train.py --config configs/base.yaml --dry_run --device cpu   # pipeline check
 ```
+
+Outputs go to `experiments/<experiment_name>/{checkpoints,logs,results}` inside the project.
+Set `training.accumulation_steps` to trade batch size for GPU memory.
 
 ### 4. Evaluate on test set
 
@@ -312,7 +325,8 @@ python scripts/train.py \
 ### Run all ablations
 
 ```bash
-python scripts/run_ablations.py --output outputs/results/
+python scripts/run_ablations.py --all                 # results in outputs/ablation_results/
+python scripts/run_ablations.py --all --smoke-test    # 2 batches x 2 epochs per mode
 ```
 
 This runs five ablation groups sequentially:
@@ -371,7 +385,7 @@ This runs five ablation groups sequentially:
 ### Visualize attention weights
 
 ```bash
-python src/evaluation/attention_viz.py \
+python ../../mmd_core/evaluation/attention_viz.py \
   --checkpoint outputs/checkpoints/best_model.pt \
   --sample_id id1 \
   --output outputs/figures/
@@ -382,87 +396,50 @@ python src/evaluation/attention_viz.py \
 ## File Structure
 
 ```
-project/
-│
-├── data/
-│   ├── raw/
-│   │   ├── ads.csv                     # raw CSV, 18 columns
-│   │   └── images/                     # ad creative images
-│   │       ├── id1.png
-│   │       └── ...
-│   ├── processed/
-│   │   ├── train.csv                   # page-level split
-│   │   ├── val.csv
-│   │   ├── test.csv
-│   │   └── metadata_scaler.pkl         # fitted RobustScaler
-│   └── embeddings/                     # optional offline embeddings
-│       ├── phobert_train.npy           # (N, 768) float32
-│       ├── vit_train.npy               # (N, 768) float32
-│       └── ...
-│
-├── src/
+mm_detect/
+├── mmd_core/                           # dataset-agnostic core (pip install -e .)
+│   ├── pipeline.py                     # load_project_config() + run_experiment()
 │   ├── data/
-│   │   ├── dataset.py                  # AdDataset — loads text + image + metadata
-│   │   ├── collate.py                  # custom collate_fn
-│   │   ├── feature_engineering.py      # derives 40+ features from raw CSV
-│   │   └── preprocessing.py           # scaler fitting, image transforms
-│   ├── models/
-│   │   ├── text_encoder.py             # PhoBERT wrapper, [CLS] extraction
-│   │   ├── image_encoder.py            # ViT-B/16 wrapper, [CLS] extraction
-│   │   ├── metadata_encoder.py         # 3-layer MLP, BatchNorm + GELU
-│   │   ├── projection.py              # modality-specific Linear + LayerNorm
-│   │   ├── cross_attention.py          # multi-head cross-attention module
-│   │   ├── gated_fusion.py             # nonlinear gate + weighted sum + residual
-│   │   ├── classification_head.py      # 256→128→64→1 MLP + Dropout
-│   │   └── full_model.py              # composes all components; full forward pass
-│   ├── losses/
-│   │   ├── contrastive.py              # InfoNCE loss
-│   │   └── combined_loss.py           # L = L_cls + λ·L_con
-│   ├── training/
-│   │   ├── trainer.py                  # training loop, two-phase protocol
-│   │   ├── early_stopping.py           # macro-F1 based early stopping
-│   │   └── scheduler.py               # warmup + cosine decay
-│   ├── evaluation/
-│   │   ├── metrics.py                  # accuracy, F1, AUC-ROC, AUC-PR
-│   │   ├── ablation.py                 # ablation variant runner
-│   │   └── attention_viz.py           # cross-attention weight visualization
-│   └── utils/
-│       ├── seed.py                     # set_seed() for reproducibility
-│       ├── logger.py                   # structured logging
-│       └── checkpoint.py              # save/load checkpoints
+│   │   ├── collate.py                  # collate_fn
+│   │   └── contract.py                 # sample keys every project adapter must return
+│   ├── models/                         # encoders, projection, cross-attention, gated fusion,
+│   │                                   # heads, full/unimodal/bimodal models, build_model()
+│   ├── losses/                         # InfoNCE + CombinedLoss
+│   ├── training/                       # Trainer (two-phase, grad accumulation), optim, scheduler
+│   ├── evaluation/                     # metrics, attention visualization
+│   ├── utils/                          # seed, logger, checkpoint, config merge
+│   └── config/                         # legacy dataclass/env config helpers
 │
-├── configs/
-│   ├── base.yaml                       # default hyperparameters
-│   ├── model/                          # multimodal + unimodal configs
-│   ├── ablation/                       # bimodal + component ablations
-│   └── training/default.yaml
+├── projects/
+│   └── fb_ads_vn/                      # Vietnamese Facebook Ads experiment
+│       ├── adapter/
+│       │   ├── builder.py              # build_datasets() for mmd_core.pipeline
+│       │   ├── dataset.py              # AdDataset — text + image + metadata
+│       │   ├── feature_engineering.py  # engineered metadata features
+│       │   └── preprocessing.py        # scaler fitting, splits
+│       ├── configs/                    # base.yaml, model/, ablation/, training/
+│       ├── scripts/                    # prepare_data, train, run_ablations, evaluate, predict, ...
+│       ├── notebooks/                  # EDA, feature selection, results, error analysis
+│       ├── data/                       # raw/, processed/, embeddings/ (git-ignored)
+│       ├── experiments/                # checkpoints per run (git-ignored)
+│       └── outputs/                    # ablation results, figures, logs
 │
-├── scripts/
-│   ├── prepare_data.py                 # feature engineering + splits + scaling
-│   ├── extract_embeddings.py           # offline embedding extraction
-│   ├── train.py                        # main training entry point
-│   ├── evaluate.py                     # evaluate checkpoint on test set
-│   ├── run_ablations.py                # runs all ablation experiments
-│   └── predict.py                      # inference on new samples
-│
-├── notebooks/
-│   ├── 01_eda.ipynb                    # exploratory data analysis
-│   ├── 02_feature_selection.ipynb      # correlation analysis + feature selection
-│   ├── 03_results_analysis.ipynb       # ablation results + plots
-│   └── 04_error_analysis.ipynb         # false positive / negative deep dives
-│
-├── outputs/
-│   ├── checkpoints/
-│   │   ├── best_model.pt               # best validation F1 checkpoint
-│   │   └── ablation_*/                 # one checkpoint per ablation variant
-│   ├── logs/                           # training logs (JSON Lines)
-│   ├── results/                        # metric tables (CSV)
-│   └── figures/                        # attention visualizations
-│
+├── tests/
+│   ├── regression/                     # model-equivalence snapshot vs pre-refactor reference
+│   └── test_pipeline.py                # fast CPU tests for pipeline + Trainer
+├── BRAIN/                              # audit notes
 ├── requirements.txt
 ├── setup.py
 └── README.md
 ```
+
+### Adding a new dataset
+
+1. Create `projects/<name>/adapter/builder.py` with
+   `build_datasets(config, tokenizer, image_transforms) -> (train, val, test, train_labels)`;
+   samples must follow `mmd_core/data/contract.py`.
+2. Add `projects/<name>/configs/base.yaml` (set `model.text_model_name`, `metadata_features`, paths).
+3. Copy `projects/fb_ads_vn/scripts/train.py` and point it at the new builder.
 
 ---
 

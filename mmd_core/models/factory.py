@@ -219,7 +219,9 @@ def expected_param_range(mode: str) -> tuple:
         "image_only":               ( 85_000_000,  88_000_000),
         "metadata_only":            (    140_000,     180_000),
         "text_image":               (220_500_000, 222_500_000),
-        "text_metadata":            (135_000_000, 137_000_000),
+        # Measured 134,920,771 (PhoBERT-base-v2 + 16 metadata features); the old
+        # 135M floor made every text_metadata ablation fail verification.
+        "text_metadata":            (134_500_000, 137_000_000),
         "image_metadata":           ( 85_500_000,  87_500_000),
     }
     return ranges.get(mode, (0, float('inf')))

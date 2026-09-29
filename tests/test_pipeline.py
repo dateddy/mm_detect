@@ -148,5 +148,14 @@ def test_run_experiment_end_to_end(tmp_path):
     assert test_metrics["threshold"] == pytest.approx(saved["val_metrics"]["best_threshold"])
 
 
+def test_expected_param_ranges_cover_reference_models():
+    from mmd_core.models.factory import expected_param_range
+
+    reference = torch.load(REPO_ROOT / "tests" / "regression" / "reference.pt", weights_only=False)
+    for mode, record in reference.items():
+        lo, hi = expected_param_range(mode)
+        assert lo <= record["n_params"] <= hi, (mode, record["n_params"], lo, hi)
+
+
 def result_pos_rate() -> float:
     return float(SyntheticMetadataDataset(80, 0).y.mean())
