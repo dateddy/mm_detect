@@ -108,6 +108,9 @@ def run_single_ablation(
     try:
         config = load_project_config(config_path, PROJECT_ROOT)
         config.setdefault("ablation_mode", mode)
+        if smoke_test:  # keep pipeline checks away from real results
+            config["paths"]["checkpoint_dir"] = str(Path(config["paths"]["checkpoint_dir"]) / "smoke_test")
+            config["output_dir"] = str(PROJECT_ROOT / "outputs" / "smoke_test" / mode)
         if max_epochs_override is not None and not smoke_test:
             config["training"]["max_epochs"] = max_epochs_override
 
@@ -174,6 +177,8 @@ def main():
     print(f"{'=' * 70}\n")
     
     results_dir = Path(args.results_dir)
+    if args.smoke_test:  # never overwrite the real aggregate with a smoke run
+        results_dir = Path("outputs/smoke_test") / results_dir.name
     if not results_dir.is_absolute():
         results_dir = PROJECT_ROOT / results_dir
     results_dir.mkdir(parents=True, exist_ok=True)

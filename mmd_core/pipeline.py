@@ -26,13 +26,14 @@ from torch.utils.data import DataLoader
 from mmd_core.data.collate import collate_fn
 from mmd_core.data.contract import validate_sample
 from mmd_core.losses.combined_loss import CombinedLoss
-from mmd_core.models import build_model, expected_param_range
+from mmd_core.models import build_model, expected_head_param_range
 from mmd_core.training.trainer import Trainer
 from mmd_core.utils.config import deep_merge_dicts
 from mmd_core.utils.logger import get_logger
 from mmd_core.utils.seed import set_seed
 
 DatasetBuilder = Callable[[dict, Any, dict], Tuple[Any, Any, Any, np.ndarray]]
+ModelBuilder = Callable[[dict], torch.nn.Module]
 
 MODES_WITH_TEXT = {
     "full", "full_no_contrastive", "full_no_modality_dropout",
@@ -214,10 +215,17 @@ def verify_model_construction(config: dict, model: torch.nn.Module) -> dict:
     n_total = sum(p.numel() for p in model.parameters())
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-    lo, hi = expected_param_range(mode)
-    if not (lo <= n_total <= hi):
+    n_encoders = sum(
+        p.numel()
+        for enc in (getattr(model, "text_encoder", None), getattr(model, "image_encoder", None))
+        if enc is not None
+        for p in enc.parameters()
+    )
+    n_head = n_total - n_encoders
+    lo, hi = expected_head_param_range(mode)
+    if not (lo <= n_head <= hi):
         raise RuntimeError(
-            f"[VERIFICATION FAILED] Mode '{mode}' has {n_total:,} params, "
+            f"[VERIFICATION FAILED] Mode '{mode}' has {n_head:,} non-encoder params, "
             f"expected in [{lo:,}, {hi:,}]. Check mmd_core/models/factory.py."
         )
 
@@ -236,6 +244,7 @@ def verify_model_construction(config: dict, model: torch.nn.Module) -> dict:
     return {
         "mode": mode,
         "total_params": n_total,
+        "head_params": n_head,
         "trainable_params": n_train,
         "has_text": has_text,
         "has_image": has_image,
@@ -255,6 +264,7 @@ def run_experiment(
     dry_run: bool = False,
     resume: Optional[str] = None,
     verify: bool = False,
+    model_builder: Optional[ModelBuilder] = None,
 ) -> dict:
     """
     Train one configuration and evaluate the best checkpoint on the test split.
@@ -269,7 +279,10 @@ def run_experiment(
         device: "cpu" or "cuda"; defaults to cuda when available.
         dry_run: Limit to 2 batches per epoch and 2 epochs to check the pipeline.
         resume: Optional checkpoint path to initialize the model from.
-        verify: Run ``verify_model_construction`` before training.
+        verify: Run ``verify_model_construction`` before training (mmd_core models only).
+        model_builder: Builds the model from the config; defaults to
+            ``mmd_core.models.build_model``. Projects pass their own for baselines,
+            which must expose the Trainer interface (see mmd_core/training/optim.py).
 
     Returns:
         Result dict with verification, best validation metric and test metrics.
@@ -316,6 +329,13 @@ def run_experiment(
     )
     if dry_run:
         logger.info("DRY RUN: 2 batches per epoch, 2 epochs")
+        # Seeded shuffle of val/test so 2 batches hold both classes even when the
+        # split files are ordered by label or page (AUC is undefined otherwise).
+        gen = torch.Generator().manual_seed(0)
+        val_loader = DataLoader(val_ds, batch_size=val_loader.batch_size, shuffle=True,
+                                generator=gen, collate_fn=collate_fn, num_workers=0)
+        test_loader = DataLoader(test_ds, batch_size=test_loader.batch_size, shuffle=True,
+                                 generator=gen, collate_fn=collate_fn, num_workers=0)
         train_loader = LimitedDataLoader(train_loader, limit=2)
         val_loader = LimitedDataLoader(val_loader, limit=2)
         test_loader = LimitedDataLoader(test_loader, limit=2)
@@ -329,7 +349,7 @@ def run_experiment(
         json.dump(config, f, indent=2)
 
     # ---- Model + loss -------------------------------------------------------
-    model = build_model(config)
+    model = (model_builder or build_model)(config)
     model.to(torch_device)
     verification = verify_model_construction(config, model) if verify else None
     try:

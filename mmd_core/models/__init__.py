@@ -14,7 +14,7 @@ Exported classes:
     - TextMetadataModel - Text + Metadata bimodal (no image)
     - ImageMetadataModel - Image + Metadata bimodal (no text)
 """
-from .factory import build_model, VALID_ABLATION_MODES, expected_param_range
+from .factory import build_model, VALID_ABLATION_MODES, expected_param_range, expected_head_param_range
 from .full_model import MultimodalMisinfoDetector
 from .unimodal_models import TextOnlyModel, ImageOnlyModel, MetadataOnlyModel
 from .bimodal_models import TextImageModel, TextMetadataModel, ImageMetadataModel
@@ -23,6 +23,7 @@ __all__ = [
     "build_model",
     "VALID_ABLATION_MODES",
     "expected_param_range",
+    "expected_head_param_range",
     "MultimodalMisinfoDetector",
     "TextOnlyModel",
     "ImageOnlyModel",

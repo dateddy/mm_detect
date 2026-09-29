@@ -157,5 +157,21 @@ def test_expected_param_ranges_cover_reference_models():
         assert lo <= record["n_params"] <= hi, (mode, record["n_params"], lo, hi)
 
 
+def test_expected_head_param_ranges_cover_reference_models():
+    """Head-only ranges (used by verify_model_construction) must hold for every mode."""
+    from mmd_core.models import expected_head_param_range
+
+    reference = torch.load(REPO_ROOT / "tests" / "regression" / "reference.pt", weights_only=False)
+    for mode, record in reference.items():
+        n_encoders = sum(
+            math.prod(shape)
+            for name, (shape, _, _) in record["checksums"].items()
+            if name.startswith(("text_encoder.", "image_encoder."))
+            and not name.endswith(("num_batches_tracked", "running_mean", "running_var"))
+        )
+        lo, hi = expected_head_param_range(mode)
+        assert lo <= record["n_params"] - n_encoders <= hi, (mode, record["n_params"] - n_encoders)
+
+
 def result_pos_rate() -> float:
     return float(SyntheticMetadataDataset(80, 0).y.mean())

@@ -225,3 +225,30 @@ def expected_param_range(mode: str) -> tuple:
         "image_metadata":           ( 85_500_000,  87_500_000),
     }
     return ranges.get(mode, (0, float('inf')))
+
+
+def expected_head_param_range(mode: str) -> tuple:
+    """
+    Return (min, max) parameters *excluding* the pretrained text/image encoders.
+
+    Unlike ``expected_param_range`` this does not depend on which encoder a
+    project uses (PhoBERT, RoBERTa, ...), so it catches a wrong architecture on
+    any dataset. Measured values (768-d encoders, 16 metadata features) are in
+    comments; the metadata input layer changes them by 64 params per feature.
+    """
+    ranges = {
+        "full":                       (1_650_000, 1_900_000),  # 1,767,749
+        "full_no_contrastive":        (1_650_000, 1_900_000),
+        "full_no_modality_dropout":   (1_650_000, 1_900_000),
+        "full_no_dropout":            (1_650_000, 1_900_000),
+        "full_no_metadata_in_fusion": (1_650_000, 1_900_000),
+        "full_no_attention":          (1_100_000, 1_300_000),  # 1,190,596
+        "full_no_gating":             (1_100_000, 1_300_000),  # 1,177,157
+        "text_only":                  (  200_000,   280_000),  #   238,593
+        "image_only":                 (  200_000,   280_000),  #   238,593
+        "metadata_only":              (  120_000,   180_000),  #   150,849
+        "text_image":                 (  550_000,   650_000),  #   600,835
+        "text_metadata":              (  450_000,   580_000),  #   513,091
+        "image_metadata":             (  450_000,   580_000),  #   513,091
+    }
+    return ranges.get(mode, (0, float('inf')))
