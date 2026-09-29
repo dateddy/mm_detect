@@ -1,0 +1,8 @@
+# projects/gossipcop/configs/ablation/no_modality_dropout.yaml
+# Mirrors projects/fb_ads_vn/configs/ablation/no_modality_dropout.yaml; merged on top of base.yaml.
+
+ablation_mode: full_no_modality_dropout
+experiment_name: ablation_no_modality_dropout
+output_dir: outputs/ablation_no_modality_dropout
+training:
+  modality_dropout: 0.0

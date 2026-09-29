@@ -1,0 +1,6 @@
+# projects/gossipcop/configs/ablation/no_attention.yaml
+# Mirrors projects/fb_ads_vn/configs/ablation/no_attention.yaml; merged on top of base.yaml.
+
+ablation_mode: full_no_attention
+experiment_name: ablation_no_attention
+output_dir: outputs/ablation_no_attention

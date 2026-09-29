@@ -1,0 +1,10 @@
+# projects/gossipcop/configs/ablation/text_image_only.yaml
+# Mirrors projects/fb_ads_vn/configs/ablation/text_image_only.yaml; merged on top of base.yaml.
+
+ablation_mode: text_image
+experiment_name: ablation_text_image
+output_dir: outputs/ablation_text_image
+loss:
+  contrastive_lambda: 0.1
+training:
+  modality_dropout: 0.15

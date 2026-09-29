@@ -1,0 +1,10 @@
+# projects/gossipcop/configs/model/image_only.yaml
+# Mirrors projects/fb_ads_vn/configs/model/image_only.yaml; merged on top of base.yaml.
+
+ablation_mode: image_only
+experiment_name: ablation_image_only
+output_dir: outputs/ablation_image_only
+loss:
+  contrastive_lambda: 0.0
+training:
+  modality_dropout: 0.0

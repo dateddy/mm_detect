@@ -1,0 +1,8 @@
+# projects/gossipcop/configs/ablation/no_contrastive.yaml
+# Mirrors projects/fb_ads_vn/configs/ablation/no_contrastive.yaml; merged on top of base.yaml.
+
+ablation_mode: full_no_contrastive
+experiment_name: ablation_no_contrastive
+output_dir: outputs/ablation_no_contrastive
+loss:
+  contrastive_lambda: 0.0

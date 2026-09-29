@@ -1,0 +1,13 @@
+# projects/gossipcop/configs/model/metadata_only.yaml
+# Mirrors projects/fb_ads_vn/configs/model/metadata_only.yaml; merged on top of base.yaml.
+
+ablation_mode: metadata_only
+experiment_name: ablation_metadata_only
+output_dir: outputs/ablation_metadata_only
+loss:
+  contrastive_lambda: 0.0
+training:
+  modality_dropout: 0.0
+  freeze_encoder_epochs: 0
+  warmup_steps: 100
+  lr_fusion: 0.0005

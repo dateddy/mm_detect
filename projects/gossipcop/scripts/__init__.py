@@ -1,0 +1,1 @@
+"""GossipCop project entry points."""

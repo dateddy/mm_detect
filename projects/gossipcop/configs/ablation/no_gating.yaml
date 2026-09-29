@@ -1,0 +1,6 @@
+# projects/gossipcop/configs/ablation/no_gating.yaml
+# Mirrors projects/fb_ads_vn/configs/ablation/no_gating.yaml; merged on top of base.yaml.
+
+ablation_mode: full_no_gating
+experiment_name: ablation_no_gating
+output_dir: outputs/ablation_no_gating

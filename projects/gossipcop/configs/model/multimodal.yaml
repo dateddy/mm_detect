@@ -1,0 +1,6 @@
+# projects/gossipcop/configs/model/multimodal.yaml
+# Mirrors projects/fb_ads_vn/configs/model/multimodal.yaml; merged on top of base.yaml.
+
+ablation_mode: full
+experiment_name: multimodal_full
+output_dir: outputs/multimodal_full

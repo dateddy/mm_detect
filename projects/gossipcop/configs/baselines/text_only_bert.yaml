@@ -1,0 +1,23 @@
+# projects/gossipcop/configs/baselines/text_only_bert.yaml
+# TextOnly baseline: BERT [CLS] + metadata MLP.
+# Baselines are trained by the shared mmd_core Trainer (same loss, schedule,
+# early stopping, threshold tuning). They use BERT like the original papers;
+# contrastive and aux losses are off (the baselines have no such heads).
+
+ablation_mode: text_metadata
+experiment_name: baseline_text_only_bert
+output_dir: outputs/baseline_text_only_bert
+model:
+  architecture: TextOnlyBaseline
+  text_model_name: bert-base-uncased
+  baseline:
+    dropout: 0.3
+    metadata_hidden_dims:
+    - 32
+    - 64
+    - 128
+loss:
+  contrastive_lambda: 0.0
+  aux_lambda: 0.0
+training:
+  modality_dropout: 0.0
