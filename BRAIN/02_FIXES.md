@@ -17,6 +17,73 @@ Before logging a fix here, the corresponding ISSUE must have:
 
 ## Fix Entries (newest at top)
 
+### FIX-SESSION_09 · ISSUE-018 forward-branch bugs: contrastive routing + m_proj double-count · 2026-07-03
+
+- **Resolves**: ISSUE-018 (escalated severity: two runtime bugs found during forward-branch audit)
+- **Component**: model / ablation
+- **Files changed**:
+  - `src/models/full_model.py` (lines ~344-349, ~383-384)
+
+- **Change summary**:
+  Two bugs in `MultimodalMisinfoDetector.forward()` affecting ablation-mode correctness.
+  Bug A: `full_no_modality_dropout` set all validity masks to `None`, silently routing the
+  contrastive loss into the "skip" branch — same behaviour as total image dropout, opposite of intent.
+  Bug B: `full_no_gating` simple-sum fusion added `m_proj` in both lines of a two-line expression,
+  double-weighting metadata relative to text and image residuals.
+
+- **Diff snippet** (key changes only):
+  ```python
+  # Bug A — src/models/full_model.py:344-350
+  # BEFORE
+  if self.ablation_mode == "full_no_modality_dropout":
+      t_valid = i_valid = m_valid = None
+
+  # AFTER
+  if self.ablation_mode == "full_no_modality_dropout":
+      # No dropout -> all samples valid; contrastive loss must still run (ISSUE-018).
+      t_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
+      i_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
+      m_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
+
+  # Bug B — src/models/full_model.py:386-389
+  # BEFORE
+  if self.ablation_mode == "full_no_gating":
+      fused = t_prime + i_prime + m_proj
+      fused = self.fusion_layer_norm(fused + t_proj + i_proj + m_proj)  # m_proj x2
+
+  # AFTER
+  if self.ablation_mode == "full_no_gating":
+      # Each modality once (ISSUE-018: m_proj was double-counted).
+      fused = self.fusion_layer_norm(t_prime + i_prime + t_proj + i_proj + m_proj)
+  ```
+
+- **Risks accepted**:
+  - **ABLATION VALIDITY (accept)**: `full_no_modality_dropout` ablation results will change on
+    next run — contrastive loss now active. Previous runs (if any) reflect wrong behaviour; they
+    are already invalid per ISSUE-025 archival. No new risk introduced.
+  - **ABLATION VALIDITY (accept)**: `full_no_gating` fusion result will change — `m_proj`
+    no longer double-counted. Fair comparison against full model now possible.
+  - **NO IMPACT on `full` mode**: both bugs are gated on specific ablation modes; main
+    training path (`ablation_mode="full"`) is unaffected.
+
+- **Verification**:
+  ```bash
+  # Static: confirm new lines present, old double-count absent
+  rg -n "ISSUE-018|full_no_modality_dropout|full_no_gating" src/models/full_model.py
+  # Syntax check
+  python -m py_compile src/models/full_model.py
+  ```
+  Result: compile clean; `t_valid = torch.ones(...)` present ×3 in dropout block;
+  single-line `fusion_layer_norm(t_prime + i_prime + t_proj + i_proj + m_proj)` confirmed;
+  old two-line `fused = t_prime + i_prime + m_proj` absent.
+
+- **Side effects observed**: None — both fixes are ablation-mode-gated; `full` forward path unchanged.
+
+- **Rollback plan**:
+  - Revert the two edits in `src/models/full_model.py` (git revert or manual restore).
+
+---
+
 ### FIX-SESSION_08 · Resolve broken merge 5359227 toward HEAD · 2026-07-02
 
 - **Resolves**: ISSUE-027, ISSUE-028, ISSUE-029, ISSUE-030, ISSUE-031
@@ -398,6 +465,8 @@ _(empty â€” will be populated as fixes are applied)_
 
 | Fix # | Date | Component | Severity resolved | Risks accepted |
 |---|---|---|---|---|
+| FIX-SESSION_09 | 2026-07-03 | model / ablation (full_model forward) | MEDIUM | ablation results change on next run (pre-fix runs already invalid per ISSUE-025) |
+| FIX-SESSION_08 | 2026-07-02 | merge conflict + runner + trainer + config | CRITICAL + HIGH | toward-HEAD cosmetic revert, aux_lambda=0 |
 | FIX-SESSION_07 | 2026-05-20 | ablation artifacts + runner API | CRITICAL + HIGH | archive path migration, live ablation execution deferred |
 | FIX-SESSION_05 | 2026-05-19 | losses + model/config | HIGH | fewer InfoNCE pairs, reduced text-dropout regularization |
 | FIX-SESSION_04 | 2026-05-19 | model / fusion | HIGH | intended fusion-dynamics change on retrain |

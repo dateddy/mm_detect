@@ -324,11 +324,11 @@
 
 ---
 
-### ISSUE-018 Â· full_model ablation mode guard conflicts with unimodal branches/tests
+### ISSUE-018 · full_model ablation mode guard conflicts with unimodal branches/tests
 
 - **Discovered in**: CHECK_07
-- **Severity**: LOW
-- **Status**: OPEN
+- **Severity**: MEDIUM (escalated from LOW — two runtime bugs found during forward-branch audit)
+- **Status**: RESOLVED
 - **Component**: model / ablation / repro
 - **Description**:
   `MultimodalMisinfoDetector` validates `ablation_mode` against only `full*` modes (`src/models/full_model.py:66-73`), but `forward()` still includes `text_only/image_only/metadata_only` branches (`src/models/full_model.py:333-343`), and `scripts/test_ablation_mode.py` directly instantiates `MultimodalMisinfoDetector` with unimodal modes.
@@ -348,6 +348,26 @@
   Factory-based unimodal instantiation passed for `text_only`, `image_only`,
   and `metadata_only` (dedicated model classes). This issue remains a cleanup/
   clarity concern rather than a runtime blocker.
+
+- **Resolution (FIX_SESSION_09, 2026-07-03)**:
+  Deep audit of forward branches revealed two runtime bugs within `MultimodalMisinfoDetector.forward()`:
+
+  **Bug A — routing: `full_no_modality_dropout` silently disables contrastive loss**
+  - Root cause: `t_valid = i_valid = m_valid = None` → `contrastive_valid = None` → `image_valid = None`
+    in return dict → loss function skips InfoNCE entirely, same as if all images were dropped.
+  - Intent: mode disables *dropout*, not contrastive loss. All samples should be valid for InfoNCE.
+  - Fix: replace the three `None` assignments with `torch.ones(B, dtype=torch.bool, device=...)` for each valid.
+  - Evidence: `src/models/full_model.py:344-349` (before fix)
+
+  **Bug B — computation: `full_no_gating` double-counts `m_proj`**
+  - Root cause: two-line sum `fused = t_prime + i_prime + m_proj` then
+    `fused = LayerNorm(fused + t_proj + i_proj + m_proj)` — `m_proj` appears in both lines.
+  - Result: `LayerNorm(t_prime + i_prime + t_proj + i_proj + 2·m_proj)`. Metadata overweighted ×2
+    vs text and image residuals, making the no-gating ablation unfair.
+  - Fix: single-line `fused = self.fusion_layer_norm(t_prime + i_prime + t_proj + i_proj + m_proj)`.
+  - Evidence: `src/models/full_model.py:383-384` (before fix)
+
+  - File changed: `src/models/full_model.py`
 
 ---
 

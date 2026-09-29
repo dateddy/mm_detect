@@ -342,7 +342,12 @@ class MultimodalMisinfoDetector(nn.Module):
         # Apply modality dropout — returns BOTH masked embeddings AND validity masks
         # (skip for full_no_modality_dropout mode)
         if self.ablation_mode == "full_no_modality_dropout":
-            t_valid = i_valid = m_valid = None
+            # No dropout → all samples valid; contrastive loss must still run.
+            # Setting to None here would incorrectly route into the "skip contrastive"
+            # branch below (ISSUE-018).
+            t_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
+            i_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
+            m_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
         else:
             # Text dropout intentionally disabled (ISSUE-021 Option D).
             t_valid = torch.ones(t_proj.shape[0], dtype=torch.bool, device=t_proj.device)
@@ -379,9 +384,9 @@ class MultimodalMisinfoDetector(nn.Module):
             
             # Fusion (skip gating if full_no_gating mode, use simple sum instead)
             if self.ablation_mode == "full_no_gating":
-                # Simple sum fusion with the same residual sources, then normalize.
-                fused = t_prime + i_prime + m_proj
-                fused = self.fusion_layer_norm(fused + t_proj + i_proj + m_proj)
+                # Simple sum of cross-attn outputs + residuals, then normalize.
+                # Each modality appears exactly once (ISSUE-018: m_proj was double-counted).
+                fused = self.fusion_layer_norm(t_prime + i_prime + t_proj + i_proj + m_proj)
             elif self.ablation_mode == "full_no_metadata_in_fusion":
                 fused = self.gated_fusion(t_prime, i_prime, None, t_proj, i_proj)
             else:
