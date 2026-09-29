@@ -41,10 +41,10 @@ env/
 .ipynb_checkpoints/
 *.ipynb_checkpoints
 
-# Data
-data/raw/
-data/processed/
-data/embeddings/
+# Data (any project)
+**/data/raw/
+**/data/processed/
+**/data/embeddings/
 
 # Outputs
 experiments/

@@ -21,7 +21,7 @@ using text (PhoBERT), images (ViT-B/16), and behavioral metadata with advanced f
         "Source Code": "https://github.com/example/multimodal-misinfo",
         "Bug Reports": "https://github.com/example/multimodal-misinfo/issues",
     },
-    packages=find_packages(include=["src", "src.*"]),
+    packages=find_packages(include=["mmd_core", "mmd_core.*"]),
     python_requires=">=3.10",
     install_requires=[
         # Core deep learning
