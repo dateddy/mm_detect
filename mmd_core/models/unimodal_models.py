@@ -15,7 +15,7 @@ from typing import Dict
 
 from .components import MetadataMLP
 from .classification_head import initialize_classifier_prior_bias
-from .text_encoder import TextEncoder
+from .text_encoder import TextEncoder, resolve_text_model_name
 
 
 class TextOnlyModel(nn.Module):
@@ -36,7 +36,7 @@ class TextOnlyModel(nn.Module):
         cfg_train = config.get("training", {})
         
         # === Text Encoder (PhoBERT) ===
-        text_model_name = cfg_model.get("text_model_name", "vinai/phobert-base-v2")
+        text_model_name = resolve_text_model_name(config)
         freeze_epochs = cfg_train.get("freeze_encoder_epochs", 0)
         self.text_encoder = TextEncoder(
             model_name=text_model_name,

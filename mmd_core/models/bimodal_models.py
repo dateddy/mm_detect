@@ -16,7 +16,7 @@ from typing import Dict
 
 from .components import MetadataMLP
 from .classification_head import build_auxiliary_head, initialize_classifier_prior_bias
-from .text_encoder import TextEncoder
+from .text_encoder import TextEncoder, resolve_text_model_name
 
 
 class _BimodalBase(nn.Module):
@@ -70,7 +70,7 @@ class TextImageModel(_BimodalBase):
         cfg_model = config.get("model", {})
         cfg_train = config.get("training", {})
         
-        text_model_name = cfg_model.get("text_model_name", "vinai/phobert-base-v2")
+        text_model_name = resolve_text_model_name(config)
         image_model_name = cfg_model.get("image_model_name", "vit_base_patch16_224")
         proj_dim = cfg_model.get("projection_dim", 256)
         freeze_epochs = cfg_train.get("freeze_encoder_epochs", 0)
@@ -212,7 +212,7 @@ class TextMetadataModel(_BimodalBase):
         cfg_model = config.get("model", {})
         cfg_train = config.get("training", {})
         
-        text_model_name = cfg_model.get("text_model_name", "vinai/phobert-base-v2")
+        text_model_name = resolve_text_model_name(config)
         proj_dim = cfg_model.get("projection_dim", 256)
         freeze_epochs = cfg_train.get("freeze_encoder_epochs", 0)
         

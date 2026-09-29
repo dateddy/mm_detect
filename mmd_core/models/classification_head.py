@@ -1,4 +1,4 @@
-# src/models/classification_head.py
+# mmd_core/models/classification_head.py
 """Classification head for binary misinformation prediction."""
 
 import logging
@@ -10,17 +10,22 @@ import torch.nn as nn
 logger = logging.getLogger(__name__)
 
 
-def get_prior_pos_rate(config: dict | None, default: float = 0.609) -> float:
-    """Read and clamp the configured positive class prior."""
+def get_prior_pos_rate(config: dict | None, default: float | None = None) -> float:
+    """Read and clamp the positive class prior from ``config["data"]["estimated_pos_rate"]``."""
     config = config or {}
     pos_rate = config.get("data", {}).get("estimated_pos_rate", default)
+    if pos_rate is None:
+        raise ValueError(
+            "config['data']['estimated_pos_rate'] is required to initialize the classifier bias "
+            "(mmd_core.pipeline sets it from the training labels)"
+        )
     return min(max(float(pos_rate), 1e-4), 1.0 - 1e-4)
 
 
 def initialize_classifier_prior_bias(
     classifier: nn.Module,
     config: dict | None = None,
-    default_pos_rate: float = 0.609,
+    default_pos_rate: float | None = None,
 ) -> float | None:
     """
     Initialize the final binary classifier bias to log(p / (1 - p)).
@@ -54,7 +59,7 @@ def build_auxiliary_head(
     in_dim: int,
     dropout: float,
     config: dict | None = None,
-    default_pos_rate: float = 0.609,
+    default_pos_rate: float | None = None,
 ) -> nn.Sequential:
     """Build a shallow auxiliary classifier with prior-calibrated output bias."""
     head = nn.Sequential(

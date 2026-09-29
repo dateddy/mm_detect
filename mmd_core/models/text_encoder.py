@@ -1,5 +1,5 @@
-# src/models/text_encoder.py
-"""PhoBERT text encoder for Vietnamese ad text."""
+# mmd_core/models/text_encoder.py
+"""Transformer text encoder (PhoBERT, RoBERTa, ...) selected by config."""
 
 import logging
 from typing import Optional
@@ -11,9 +11,20 @@ from transformers import AutoModel
 logger = logging.getLogger(__name__)
 
 
+def resolve_text_model_name(config: dict) -> str:
+    """Return ``config["model"]["text_model_name"]``; there is no dataset-specific default."""
+    name = config.get("model", {}).get("text_model_name") or config.get("text_encoder_name")
+    if not name:
+        raise ValueError(
+            "config['model']['text_model_name'] is required "
+            "(e.g. 'vinai/phobert-base-v2' for Vietnamese, 'roberta-base' for English)"
+        )
+    return name
+
+
 class TextEncoder(nn.Module):
     """
-    PhoBERT-based text encoder for Vietnamese ad text.
+    Pretrained transformer text encoder (e.g. PhoBERT, RoBERTa).
 
     Loads a pretrained BERT-family model, extracts [CLS] token representation,
     and provides freezing/unfreezing capabilities for fine-tuning.
@@ -24,13 +35,13 @@ class TextEncoder(nn.Module):
     """
 
     def __init__(
-        self, model_name: str = "vinai/phobert-base-v2", freeze: bool = True
+        self, model_name: str, freeze: bool = True
     ):
         """
         Initialize TextEncoder.
 
         Args:
-            model_name: HuggingFace model identifier (default: PhoBERT base).
+            model_name: HuggingFace model identifier (from model.text_model_name).
             freeze: Whether to freeze all parameters at initialization.
         """
         super().__init__()

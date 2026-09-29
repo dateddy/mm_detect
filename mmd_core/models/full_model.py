@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 from transformers import AutoTokenizer
 
-from mmd_core.models.text_encoder import TextEncoder
+from mmd_core.models.text_encoder import TextEncoder, resolve_text_model_name
 from mmd_core.models.image_encoder import ImageEncoder
 from mmd_core.models.metadata_encoder import MetadataEncoder
 from mmd_core.models.projection import ModalityProjection, ModalityDropout
@@ -23,8 +23,8 @@ class MultimodalMisinfoDetector(nn.Module):
     """
     Full multimodal misinformation detector model.
 
-    Orchestrates all submodules for end-to-end binary classification of Vietnamese
-    Facebook ads as misinformation (1) or not (0).
+    Orchestrates all submodules for end-to-end binary classification of a
+    text + image + metadata sample as misinformation (1) or not (0).
 
     Supports two input modes:
     1. **Raw inputs**: Text (tokenized), images (pixel values), metadata features
@@ -77,9 +77,7 @@ class MultimodalMisinfoDetector(nn.Module):
         # Extract config parameters
         cfg_model = config.get("model", {})
         cfg_training = config.get("training", {})
-        text_encoder_name = cfg_model.get(
-            "text_model_name", config.get("text_encoder_name", "vinai/phobert-base-v2")
-        )
+        text_encoder_name = resolve_text_model_name(config)
         image_encoder_name = cfg_model.get(
             "image_model_name", config.get("image_encoder_name", "vit_base_patch16_224")
         )
