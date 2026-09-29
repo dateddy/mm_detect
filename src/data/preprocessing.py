@@ -1,4 +1,4 @@
-﻿# src/data/preprocessing.py
+# src/data/preprocessing.py
 """Data preprocessing pipeline for multimodal misinformation detection."""
 
 import argparse

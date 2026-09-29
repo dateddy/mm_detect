@@ -27,24 +27,19 @@ def main():
     
     # Base configs
     config_files.append(("base", configs_dir / "base.yaml", True))  # is_template
-    config_files.append(("default", configs_dir / "default.yaml", False))
     
     # Model configs
     model_dir = configs_dir / "model"
     if model_dir.exists():
         for f in sorted(model_dir.glob("*.yaml")):
             name = f.stem
-            is_template = (name == "multimodal")  # multimodal is canonical
-            config_files.append((name, f, is_template))
+            config_files.append((name, f, False))
     
     # Ablation configs
     ablation_dir = configs_dir / "ablation"
     if ablation_dir.exists():
         for f in sorted(ablation_dir.glob("*.yaml")):
-            name = f.stem
-            is_legacy = (name in ["no_metadata"])  # legacy aliases
-            is_template = is_legacy
-            config_files.append((name, f, is_template))
+            config_files.append((f.stem, f, False))
     
     print(f"Found {len(config_files)} config files\n")
     
@@ -143,7 +138,7 @@ def main():
     print(f"  Total configs: {len(config_files)}")
     print(f"  Templates: {sum(1 for _, _, is_template in config_files if is_template)}")
     print(f"  User-facing: {len(user_facing_configs)}")
-    print(f"  Expected user-facing: 13 (default, 3 model, 9 ablation)")
+    print(f"  Expected user-facing: 13 (4 model, 9 ablation)")
     
     if len(user_facing_configs) < 13:
         print(f"  [FAIL] Not enough user-facing configs!")

@@ -199,7 +199,7 @@ def test_temperature_in_combined_loss():
     
     import yaml
     from src.losses.combined_loss import CombinedLoss
-    from src.data.preprocessing_fixed import compute_class_weights
+    from src.data.preprocessing import compute_class_weights
     
     # Load config
     with open("configs/base.yaml") as f:
@@ -287,13 +287,18 @@ def test_temperature_in_optimizer():
     logger.info(f"  Total param groups: {len(optimizer.param_groups)}")
     assert len(optimizer.param_groups) >= 5, "Should have at least 5 param groups"
     
-    # Group 4 should be temperature
-    temp_group = optimizer.param_groups[4]
-    logger.info(f"  Group 4 name: {temp_group.get('name', 'unnamed')}")
-    logger.info(f"  Group 4 params: {len(temp_group['params'])}")
-    logger.info(f"  Group 4 LR: {temp_group['lr']:.2e}")
-    
-    assert temp_group.get("name") == "temperature", "Group 4 should be 'temperature'"
+    # Look up temperature group by name (its index shifts when optional groups like aux_heads are added)
+    group_names = [group.get("name", "unnamed") for group in optimizer.param_groups]
+    logger.info(f"  Group names: {group_names}")
+    temp_groups = [group for group in optimizer.param_groups if group.get("name") == "temperature"]
+    assert len(temp_groups) == 1, f"Expected exactly 1 'temperature' group, got groups {group_names}"
+    temp_group = temp_groups[0]
+    logger.info(f"  Temperature group params: {len(temp_group['params'])}")
+    logger.info(f"  Temperature group LR: {temp_group['lr']:.2e}")
+
+    assert temp_group["params"][0] is loss_fn.contrastive.logit_scale, (
+        "Temperature group should hold the contrastive loss's logit_scale parameter"
+    )
     assert len(temp_group["params"]) == 1, "Temperature group should have exactly 1 param"
     assert temp_group["params"][0].numel() == 1, "Temperature should be a scalar"
     

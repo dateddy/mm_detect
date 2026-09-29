@@ -433,11 +433,9 @@ project/
 │
 ├── configs/
 │   ├── base.yaml                       # default hyperparameters
-│   ├── ablation_modality.yaml
-│   ├── ablation_fusion.yaml
-│   ├── ablation_metadata.yaml
-│   ├── ablation_loss.yaml
-│   └── ablation_finetune.yaml
+│   ├── model/                          # multimodal + unimodal configs
+│   ├── ablation/                       # bimodal + component ablations
+│   └── training/default.yaml
 │
 ├── scripts/
 │   ├── prepare_data.py                 # feature engineering + splits + scaling
