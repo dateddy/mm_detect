@@ -49,7 +49,27 @@ python projects/fb_ads_vn/scripts/run_ablations.py --all --continue-on-error
 
 ## 2. GossipCop
 
-*(điền trong Phase B: full model, 9 ablation, 3 baseline × 3 seed)*
+Chuẩn bị dữ liệu chạy được trên CPU. Có thể chạy trước trên máy local rồi copy `projects/gossipcop/data/processed/` lên VM, hoặc chạy lại trên VM (khoảng 2–3 phút):
+
+```bash
+python projects/gossipcop/scripts/prepare_data.py     # exit 1 nếu leakage check fail
+```
+
+### 2a. Nguồn hiện tại `fakenewsnet_csv` (chỉ text + metadata; ảnh bị chặn)
+
+```bash
+python projects/gossipcop/scripts/run_experiments.py --all --seeds 42 43 44 --continue-on-error
+python projects/gossipcop/scripts/compare.py
+```
+
+- Thực tế chỉ 4 thí nghiệm × 3 seed được chạy: `text_only`, `metadata_only`, `text_metadata`, `baseline_text_only`. 12 thí nghiệm còn lại được ghi `blocked`.
+- Output: `projects/gossipcop/outputs/results/{all_runs.json,comparison.csv,comparison.md,comparison.tex}`
+
+### 2b. Khi có bộ multimodal (SpotFake+)
+
+Viết converter (xem `projects/gossipcop/README.md`), đổi `data.source`, chạy lại `prepare_data.py`, rồi chạy **cùng lệnh 2a**. Lần này toàn bộ 16 thí nghiệm × 3 seed sẽ chạy.
+
+Dữ liệu cần copy lên VM: `projects/gossipcop/data/raw/<source>/` (hoặc `data/processed/` + thư mục ảnh).
 
 ---
 
