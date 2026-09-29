@@ -1,0 +1,14 @@
+# projects/gossipcop/configs/baselines/tfidf_lr.yaml
+# TF-IDF (word 1-2 grams, sublinear tf, min_df 2) + Logistic Regression.
+# CPU only (baselines/classical.py): C picked on val by early_stopping_metric,
+# threshold tuned on val for F1-macro, same split and metrics as neural runs.
+
+ablation_mode: text_only
+experiment_name: baseline_tfidf_lr
+output_dir: outputs/baseline_tfidf_lr
+model:
+  architecture: TfidfLR
+  baseline:
+    ngram_range: [1, 2]
+    min_df: 2
+    C_grid: [0.01, 0.1, 1.0, 10.0]

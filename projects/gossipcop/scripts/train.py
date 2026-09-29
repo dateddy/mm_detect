@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from mmd_core.pipeline import load_project_config, run_experiment
 from projects.gossipcop.adapter.builder import build_datasets
 from projects.gossipcop.baselines import build_baseline
+from projects.gossipcop.baselines.classical import CLASSICAL, run_classical
 
 
 def prepare_config(config_path: str, seed: int | None = None) -> tuple[dict, str]:
@@ -35,7 +36,10 @@ def prepare_config(config_path: str, seed: int | None = None) -> tuple[dict, str
 
 
 def train_config(config: dict, name: str, device=None, dry_run=False) -> dict:
-    is_baseline = "architecture" in config.get("model", {})
+    arch = config.get("model", {}).get("architecture")
+    if arch in CLASSICAL:
+        return run_classical(config, name, dry_run=dry_run)
+    is_baseline = arch is not None
     return run_experiment(
         config,
         build_datasets,

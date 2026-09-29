@@ -1,0 +1,24 @@
+# projects/gossipcop/configs/baselines/mvae.yaml
+# MVAE (Khattar et al., WWW 2019) ported from the official Keras model
+# (github.com/dhruvkhattar/MVAE, mvae.py): multimodal VAE + detector trained
+# jointly; reconstruction, KL and the Keras L2 terms go through model_loss.
+# bert-base-uncased supplies the vocabulary only; embeddings start random.
+
+ablation_mode: text_image
+experiment_name: baseline_mvae
+output_dir: outputs/baseline_mvae
+model:
+  architecture: MVAE
+  text_model_name: bert-base-uncased
+  baseline:
+    image_pretrained: true
+    latent_dim: 64
+    reg_lambda: 0.05       # l2 on encoder/decoder kernels (official train() call)
+    fnd_lambda: 0.3        # l2 on the detector's hidden kernels
+    sampling_std: 0.01
+loss:
+  contrastive_lambda: 0.0
+  aux_lambda: 0.0
+training:
+  modality_dropout: 0.0
+  weight_decay: 0.0        # the explicit Keras L2 above replaces AdamW decay

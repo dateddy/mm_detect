@@ -7,7 +7,7 @@ with the shared `mmd_core` model, ablations and three baselines.
 
 | Source (`data.source`) | Text | Images | Metadata | Usable modes |
 |---|---|---|---|---|
-| `fakenewsnet_csv` (current) | titles only | **fake 0% / real 50%** → blocked | 8 title features + `log_tweet_count` | `text_only`, `metadata_only`, `text_metadata`, `baseline_text_only` |
+| `fakenewsnet_csv` (current) | titles only | **fake 0% / real 50%** → blocked | 8 title features + `log_tweet_count` | `text_only`, `metadata_only`, `text_metadata`, and the text baselines (TF-IDF LR/SVM, Text-CNN, BERT+metadata) |
 | SpotFake+ multimodal (requested from the authors) | title + body | both classes | same features | everything |
 
 The leakage gate (`adapter/leakage.py`) refuses every image mode while image
@@ -23,7 +23,7 @@ python projects/gossipcop/scripts/prepare_data.py
 # 2. One run (relative config paths resolve against projects/gossipcop/)
 python projects/gossipcop/scripts/train.py --config configs/ablation/text_metadata_only.yaml --seed 42
 
-# 3. Whole suite: main model, 12 ablations, 3 baselines x seeds (image modes are recorded as "blocked")
+# 3. Whole suite: main model, 12 ablations, 9 baselines x seeds (image modes are recorded as "blocked")
 python projects/gossipcop/scripts/run_experiments.py --all --seeds 42 43 44
 
 # 4. Table: mean ± std over seeds -> outputs/results/comparison.{csv,md,tex}
@@ -63,8 +63,23 @@ assign `group_id` (see `adapter/splits.py`). Then set `data.source: <name>` and
 
 ## Baselines
 
-`baselines/models.py` ports TextOnly, MDVT and CB-Fake from the earlier
-`fake_news_clean` project. They keep their original encoders (BERT, ResNet-50,
-capsules) but now train with the shared Trainer (one-logit BCE, two-phase
-freezing, early stopping on AUC and a threshold tuned on val), so every row of
-the comparison table goes through the same training and evaluation code.
+| Config (`configs/baselines/`) | Model | Source of the spec | Mode |
+|---|---|---|---|
+| `tfidf_lr.yaml`, `tfidf_svm.yaml` | TF-IDF + LR / linear SVM | standard (`baselines/classical.py`, CPU) | text_only |
+| `text_cnn.yaml` | Kim (2014) CNN-rand | paper | text_only |
+| `text_only_bert.yaml` | BERT [CLS] + metadata MLP | earlier project | text_metadata |
+| `spotfake.yaml` | SpotFake | official code (`shiivangii/SpotFake`) | text_image |
+| `eann.yaml` | EANN⁻ (no event discriminator) | official code (`yaqingwang/EANN-KDD18`) | text_image |
+| `mvae.yaml` | MVAE | official code (`dhruvkhattar/MVAE`) | text_image |
+| `mdvt.yaml` | MDVT-MS (BERT + Swin, max fusion) | paper abstract | text_image |
+| `cbfake.yaml` | CB-Fake (BERT + CapsNet with dynamic routing) | paper abstract | text_image |
+
+Architectures and objectives follow the source; training is shared (one-logit
+BCE, early stopping on val AUC, threshold tuned on val), so every row of the
+comparison table goes through the same training and evaluation code. The
+classical models use the same split, leakage gate and metric functions without
+the Trainer. Every deviation and every choice a paper leaves open is listed in
+`BRAIN/08_BASELINES_SPEC.md`.
+
+A model can add its own objective terms (MVAE: reconstruction, KL, L2) by
+returning `model_loss` in its output dict; `CombinedLoss` adds it to the total.

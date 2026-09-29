@@ -62,12 +62,18 @@ python projects/gossipcop/scripts/run_experiments.py --all --seeds 42 43 44 --co
 python projects/gossipcop/scripts/compare.py
 ```
 
-- Thực tế chỉ 4 thí nghiệm × 3 seed được chạy: `text_only`, `metadata_only`, `text_metadata`, `baseline_text_only`. 12 thí nghiệm còn lại được ghi `blocked`.
+- Thực tế chỉ 7 thí nghiệm × 3 seed được chạy: `text_only`, `metadata_only`, `text_metadata`, `baseline_text_only`, `baseline_tfidf_lr`, `baseline_tfidf_svm`, `baseline_text_cnn`. 15 thí nghiệm còn lại (mọi mode có ảnh, gồm 5 baseline MDVT / CB-Fake / SpotFake / EANN / MVAE) được ghi `blocked`.
+- TF-IDF+LR, TF-IDF+SVM và Text-CNN **đã chạy xong trên CPU local** (2026-09-30); thêm `--skip-existing` để không chạy lại.
+- `all_runs.json` giờ được **gộp** theo tên run, nên chạy từng phần không làm mất kết quả cũ.
 - Output: `projects/gossipcop/outputs/results/{all_runs.json,comparison.csv,comparison.md,comparison.tex}`
 
 ### 2b. Khi có bộ multimodal (SpotFake+)
 
-Viết converter (xem `projects/gossipcop/README.md`), đổi `data.source`, chạy lại `prepare_data.py`, rồi chạy **cùng lệnh 2a**. Lần này toàn bộ 16 thí nghiệm × 3 seed sẽ chạy.
+Viết converter (xem `projects/gossipcop/README.md`), đổi `data.source`, chạy lại `prepare_data.py`, rồi chạy **cùng lệnh 2a** (bỏ `--skip-existing` vì split thay đổi). Lần này toàn bộ 22 thí nghiệm × 3 seed sẽ chạy.
+
+Ước lượng thêm cho 5 baseline có ảnh (A100, 3 seed): SpotFake / EANN / MVAE dùng VGG-19 đóng băng, mỗi run khoảng 20–40 phút; MDVT (BERT + Swin-B) khoảng 1–1,5 giờ; CB-Fake (CapsNet 32×32) khoảng 30–45 phút. Lần đầu sẽ tải trọng số VGG-19 (548 MB), Swin-B (350 MB) và BERT-base.
+
+Còn chờ dữ liệu có thân bài (không nằm trong runbook này): TLFND, SAFE, SpotFake+ — xem `BRAIN/08_BASELINES_SPEC.md` §4.
 
 Dữ liệu cần copy lên VM: `projects/gossipcop/data/raw/<source>/` (hoặc `data/processed/` + thư mục ảnh).
 

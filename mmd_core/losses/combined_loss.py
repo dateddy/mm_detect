@@ -449,7 +449,13 @@ class CombinedLoss(nn.Module):
         )
         total = cls_loss + self.lambda_con * con_total + self.aux_lambda * aux_total
 
-        return {
+        # Objective terms a model defines for itself (e.g. VAE reconstruction + KL
+        # in the MVAE baseline), already weighted as its paper specifies.
+        model_loss = None if output_dict is None else output_dict.get("model_loss")
+        if model_loss is not None:
+            total = total + model_loss
+
+        result = {
             "loss": total,
             "total": total,
             "cls_loss": cls_loss.detach(),
@@ -462,3 +468,6 @@ class CombinedLoss(nn.Module):
             "aux_total": aux_total.detach(),
             "temperature": temperature,
         }
+        if model_loss is not None:
+            result["model_loss"] = model_loss.detach()
+        return result

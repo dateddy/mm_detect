@@ -1,0 +1,13 @@
+# projects/gossipcop/configs/baselines/tfidf_svm.yaml
+# TF-IDF + linear SVM (the "SVM" text baseline of TLFND, Entropy 2023).
+# CPU only (baselines/classical.py); score = sigmoid(decision_function).
+
+ablation_mode: text_only
+experiment_name: baseline_tfidf_svm
+output_dir: outputs/baseline_tfidf_svm
+model:
+  architecture: TfidfSVM
+  baseline:
+    ngram_range: [1, 2]
+    min_df: 2
+    C_grid: [0.01, 0.1, 1.0, 10.0]

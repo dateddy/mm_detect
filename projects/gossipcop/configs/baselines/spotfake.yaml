@@ -1,0 +1,24 @@
+# projects/gossipcop/configs/baselines/spotfake.yaml
+# SpotFake (Singhal et al., BigMM 2019), ported from the official notebook
+# (github.com/shiivangii/SpotFake, Twitter_SpotFake.ipynb, params_final):
+# frozen BERT-base-uncased pooled output + frozen VGG-19 conv features.
+# No metadata in the paper -> text_image.
+
+ablation_mode: text_image
+experiment_name: baseline_spotfake
+output_dir: outputs/baseline_spotfake
+model:
+  architecture: SpotFake
+  text_model_name: bert-base-uncased
+  baseline:
+    image_pretrained: true
+    text_hidden: 768
+    vis_hidden: 2742
+    repr_size: 32
+    final_hidden: 35
+    dropout: 0.4
+loss:
+  contrastive_lambda: 0.0
+  aux_lambda: 0.0
+training:
+  modality_dropout: 0.0

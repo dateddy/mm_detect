@@ -8,7 +8,8 @@ Usage (from anywhere):
 
 Runs whose ablation mode needs images are recorded as "blocked" (not run)
 while data/processed/leakage_report.json blocks image modalities.
-Per-run results: outputs/<run>/results.json; aggregate: outputs/results/all_runs.json.
+Per-run results: outputs/<run>/results.json; aggregate: outputs/results/all_runs.json
+(merged by run name, so partial runs add to it).
 --dry-run writes under outputs/dry_run/ and experiments/dry_run/ instead.
 """
 
@@ -40,9 +41,15 @@ EXPERIMENTS = {
     "no_metadata_in_fusion": ("component",  "configs/ablation/no_metadata_in_fusion.yaml"),
     "no_attention":          ("component",  "configs/ablation/no_attention.yaml"),
     "no_gating":             ("component",  "configs/ablation/no_gating.yaml"),
+    "baseline_tfidf_lr":     ("baselines",  "configs/baselines/tfidf_lr.yaml"),
+    "baseline_tfidf_svm":    ("baselines",  "configs/baselines/tfidf_svm.yaml"),
+    "baseline_text_cnn":     ("baselines",  "configs/baselines/text_cnn.yaml"),
     "baseline_text_only":    ("baselines",  "configs/baselines/text_only_bert.yaml"),
     "baseline_mdvt":         ("baselines",  "configs/baselines/mdvt.yaml"),
     "baseline_cbfake":       ("baselines",  "configs/baselines/cbfake.yaml"),
+    "baseline_spotfake":     ("baselines",  "configs/baselines/spotfake.yaml"),
+    "baseline_eann":         ("baselines",  "configs/baselines/eann.yaml"),
+    "baseline_mvae":         ("baselines",  "configs/baselines/mvae.yaml"),
 }
 GROUPS = sorted({g for g, _ in EXPERIMENTS.values()})
 
@@ -121,13 +128,17 @@ def main() -> int:
 
     agg_dir = PROJECT_ROOT / "outputs" / ("dry_run" if args.dry_run else "") / "results"
     agg_dir.mkdir(parents=True, exist_ok=True)
-    (agg_dir / "all_runs.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    agg_path = agg_dir / "all_runs.json"
+    # Merge by run name so a partial run (--names/--groups) keeps earlier rows.
+    merged = {r["run"]: r for r in (json.loads(agg_path.read_text(encoding="utf-8")) if agg_path.exists() else [])}
+    merged.update({r["run"]: r for r in results})
+    agg_path.write_text(json.dumps(list(merged.values()), indent=2, default=str), encoding="utf-8")
     print(f"\n{'=' * 70}")
     for r in results:
         t = r.get("test_metrics", {})
         score = f"F1={t['f1_macro']:.4f} AUC={t['auc_roc']:.4f}" if t else r.get("reason", r.get("error", ""))
         print(f"{r['status']:8s} {r['run']:40s} {score}")
-    print(f"Aggregate -> {agg_dir / 'all_runs.json'}")
+    print(f"Aggregate ({len(merged)} runs) -> {agg_path}")
     return 1 if failed else 0
 
 

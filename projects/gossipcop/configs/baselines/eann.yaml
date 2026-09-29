@@ -1,0 +1,23 @@
+# projects/gossipcop/configs/baselines/eann.yaml
+# EANN- (Wang et al., KDD 2018) ported from the official CNN_Fusion
+# (github.com/yaqingwang/EANN-KDD18, src/EANN.py). GossipCop has no event
+# labels, so the adversarial event discriminator is off (the paper's EANN-).
+# bert-base-uncased supplies the vocabulary only; embeddings start random.
+
+ablation_mode: text_image
+experiment_name: baseline_eann
+output_dir: outputs/baseline_eann
+model:
+  architecture: EANN
+  text_model_name: bert-base-uncased
+  baseline:
+    image_pretrained: true
+    embed_dim: 32
+    hidden_dim: 32
+    filter_num: 20
+    window_sizes: [1, 2, 3, 4]
+loss:
+  contrastive_lambda: 0.0
+  aux_lambda: 0.0
+training:
+  modality_dropout: 0.0

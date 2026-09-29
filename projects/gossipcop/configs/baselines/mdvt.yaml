@@ -1,23 +1,23 @@
 # projects/gossipcop/configs/baselines/mdvt.yaml
-# MDVT baseline: BERT + ResNet-50 + metadata, concat fusion.
-# Baselines are trained by the shared mmd_core Trainer (same loss, schedule,
-# early stopping, threshold tuning). They use BERT like the original papers;
-# contrastive and aux losses are off (the baselines have no such heads).
+# MDVT-MS (Wu et al., MLNLP 2023, doi 10.1145/3639479.3639505): text features +
+# Swin Transformer image features, combined by element-wise max. MacBERT is
+# Chinese-only, so English GossipCop uses bert-base-uncased (same architecture).
+# The paper has no metadata branch -> text_image. Open choices: see
+# BRAIN/08_BASELINES_SPEC.md.
 
-ablation_mode: full
+ablation_mode: text_image
 experiment_name: baseline_mdvt
 output_dir: outputs/baseline_mdvt
 model:
   architecture: MDVT
   text_model_name: bert-base-uncased
   baseline:
-    fusion_method: concat
-    dropout: 0.4
+    image_backbone: swin_base_patch4_window7_224
     image_pretrained: true
-    metadata_hidden_dims:
-    - 32
-    - 64
-    - 128
+    fusion_method: max          # MDVT-MS; the paper also compares concat / avg
+    fusion_dim: 768
+    classifier_hidden: 256
+    dropout: 0.3
 loss:
   contrastive_lambda: 0.0
   aux_lambda: 0.0

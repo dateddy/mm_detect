@@ -131,24 +131,30 @@ def test_features_skip_tweet_count_when_unknown():
     assert "log_tweet_count" not in features
 
 
-@pytest.mark.parametrize("arch,mode", [("TextOnlyBaseline", "text_metadata"), ("MDVT", "full"), ("CBFake", "full")])
+TINY_BERT = "hf-internal-testing/tiny-random-BertModel"
+# Small timm backbones with the same block layout as the configured ones (no download).
+TEST_BASELINE_CFG = {"image_pretrained": False, "image_backbone": "swin_tiny_patch4_window7_224"}
+
+
+@pytest.mark.parametrize("arch,mode", [("TextOnlyBaseline", "text_metadata"), ("TextCNN", "text_only"),
+                                       ("MDVT", "text_image"), ("CBFake", "text_image")])
 def test_baselines_follow_trainer_interface(arch, mode):
     from projects.gossipcop.baselines import build_baseline
 
-    tiny_bert = "hf-internal-testing/tiny-random-BertModel"
     config = {
         "ablation_mode": mode,
-        "model": {"architecture": arch, "text_model_name": tiny_bert, "baseline": {"image_pretrained": False}},
+        "model": {"architecture": arch, "text_model_name": TINY_BERT, "baseline": dict(TEST_BASELINE_CFG)},
         "data": {"estimated_pos_rate": 0.24},
         "metadata_features": ["a", "b", "c"],
     }
     try:
         model = build_baseline(config)
     except OSError as e:  # no network and not cached
-        pytest.skip(f"cannot load {tiny_bert}: {e}")
+        pytest.skip(f"cannot load {TINY_BERT}: {e}")
 
     # Pretrained parts frozen, heads trainable; Phase 2 unfreezes the encoder.
-    assert not any(p.requires_grad for p in model.text_encoder.parameters())
+    if model.text_encoder is not None:
+        assert not any(p.requires_grad for p in model.text_encoder.parameters())
     assert all(p.requires_grad for p in model.classifier.parameters())
     b = 4
     batch = {
@@ -164,7 +170,226 @@ def test_baselines_follow_trainer_interface(arch, mode):
     assert final_bias.item() == pytest.approx(np.log(0.24 / 0.76), abs=1e-5)
 
     model.unfreeze_encoders(1)
-    assert any(p.requires_grad for p in model.text_encoder.parameters())
+    for enc in (model.text_encoder, model.image_encoder):
+        if enc is not None:
+            assert any(p.requires_grad for p in enc.parameters())
+
+
+def test_capsule_routing_matches_sabour_procedure():
+    from projects.gossipcop.baselines.models import RoutingCapsules, squash
+
+    torch.manual_seed(0)
+    s = torch.randn(5, 7, 16) * 3
+    assert (squash(s).norm(dim=-1) < 1).all()
+    # squash keeps direction and maps |s| to |s|^2 / (1 + |s|^2)
+    n = s.norm(dim=-1)
+    assert torch.allclose(squash(s).norm(dim=-1), n ** 2 / (1 + n ** 2), atol=1e-5)
+
+    caps = RoutingCapsules(in_caps=6, in_dim=8, out_caps=3, out_dim=4, iterations=3)
+    u = torch.randn(2, 6, 8)
+    u_hat = torch.einsum("ijdk,bik->bijd", caps.W[0], u)
+    # Procedure 1 written out: b=0; c=softmax_j(b); v=squash(sum_i c u_hat); b += u_hat . v
+    b = torch.zeros(2, 6, 3)
+    for r in range(3):
+        c = torch.softmax(b, dim=2)
+        v = squash((c[..., None] * u_hat).sum(1))
+        b = b + (u_hat * v[:, None]).sum(-1)
+    assert torch.allclose(caps(u), v, atol=1e-5)
+
+
+def test_capsnet_shapes_and_sizes():
+    from projects.gossipcop.baselines.models import CapsNet
+
+    net = CapsNet(image_size=32, out_caps=10, out_dim=16, iterations=3)
+    # 32 -> conv 9x9 -> 24 -> primary 9x9 stride 2 -> 8x8 grid x 32 capsules of 8D
+    assert net.routing.W.shape == (1, 32 * 8 * 8, 10, 16, 8)
+    out = net(torch.randn(2, 3, 224, 224))  # resized internally
+    assert out.shape == (2, 160)
+    # each routed capsule is a squashed vector: length < 1
+    assert (out.view(2, 10, 16).norm(dim=-1) < 1).all()
+
+
+def test_text_cnn_matches_kim_2014():
+    from projects.gossipcop.baselines import build_baseline
+
+    config = {"ablation_mode": "text_only", "model": {"architecture": "TextCNN", "text_model_name": TINY_BERT},
+              "data": {"estimated_pos_rate": 0.24}}
+    try:
+        model = build_baseline(config)
+    except OSError as e:
+        pytest.skip(f"cannot load {TINY_BERT}: {e}")
+    emb = model.text_proj["embedding"]
+    vocab = emb.num_embeddings
+    # 300-d embeddings; 100 maps for windows 3,4,5; dropout 0.5 -> Linear(300, 1)
+    expected = vocab * 300 + sum(300 * 100 * w + 100 for w in (3, 4, 5)) + 300 + 1
+    assert sum(p.numel() for p in model.parameters()) == expected
+    assert emb.weight[emb.padding_idx].abs().sum() == 0
+    assert emb.weight.abs().max() <= 0.25
+    assert model.classifier[0].p == 0.5
+    out = model({"input_ids": torch.randint(5, 100, (3, 2)), "attention_mask": torch.ones(3, 2)})
+    assert out["logits"].shape == (3, 1)  # inputs shorter than the widest window are padded
+
+
+@pytest.mark.parametrize("fusion", ["max", "avg", "concat"])
+def test_mdvt_fusion(fusion):
+    from projects.gossipcop.baselines import build_baseline
+
+    config = {"ablation_mode": "text_image",
+              "model": {"architecture": "MDVT", "text_model_name": TINY_BERT,
+                        "baseline": {**TEST_BASELINE_CFG, "fusion_method": fusion, "fusion_dim": 8}},
+              "data": {"estimated_pos_rate": 0.24}}
+    try:
+        model = build_baseline(config)
+    except OSError as e:
+        pytest.skip(f"cannot load {TINY_BERT}: {e}")
+    assert model.metadata_encoder is None  # the paper has no metadata branch
+    assert model.classifier[0].in_features == (16 if fusion == "concat" else 8)
+    captured = {}
+    model.classifier.register_forward_hook(lambda m, i, o: captured.setdefault("x", i[0]))
+    model.eval()
+    batch = {"input_ids": torch.randint(5, 100, (2, 6)), "attention_mask": torch.ones(2, 6, dtype=torch.long),
+             "pixel_values": torch.randn(2, 3, 224, 224)}
+    model(batch)
+    t = model.text_proj(model._text(batch))
+    v = model.image_proj(model.image_encoder(batch["pixel_values"]))
+    ref = {"max": torch.maximum(t, v), "avg": (t + v) / 2, "concat": torch.cat([t, v], 1)}[fusion]
+    assert torch.allclose(captured["x"], ref, atol=1e-5)
+
+
+def test_vgg19_reads_the_layer_each_paper_uses():
+    from projects.gossipcop.baselines.models import VGG19Features
+
+    x = torch.randn(1, 3, 224, 224)
+    for layer, dim in (("conv", 25088), ("fc7", 4096), ("logits", 1000)):
+        enc = VGG19Features(layer, pretrained=False)
+        assert enc(x).shape == (1, dim)
+        assert not any(p.requires_grad for p in enc.parameters())
+        enc.train()
+        assert not enc.training  # frozen extractor: VGG dropout never active
+    # fc7 = [fc6, relu, dropout, fc7, relu]
+    assert [type(m).__name__ for m in VGG19Features("fc7", pretrained=False).head] == \
+        ["Linear", "ReLU", "Dropout", "Linear", "ReLU"]
+
+
+def _official_port(arch: str):
+    from projects.gossipcop.baselines import build_baseline
+
+    config = {"ablation_mode": "text_image",
+              "model": {"architecture": arch, "text_model_name": TINY_BERT, "baseline": {"image_pretrained": False}},
+              "data": {"estimated_pos_rate": 0.24}}
+    try:
+        return build_baseline(config)
+    except OSError as e:
+        pytest.skip(f"cannot load {TINY_BERT}: {e}")
+
+
+def _batch(b=2, length=10):
+    return {"input_ids": torch.randint(5, 100, (b, length)), "attention_mask": torch.ones(b, length, dtype=torch.long),
+            "pixel_values": torch.randn(b, 3, 224, 224)}
+
+
+def _n(module):
+    return sum(p.numel() for p in module.parameters())
+
+
+def test_spotfake_matches_official_notebook():
+    model = _official_port("SpotFake")
+    h = model.text_encoder.output_dim
+    # Dense 768 relu, Dropout .4, Dense 32 relu | Dense 2742 relu, Dropout .4, Dense 32 relu
+    assert _n(model.text_proj) == (h * 768 + 768) + (768 * 32 + 32)
+    assert _n(model.image_proj) == (25088 * 2742 + 2742) + (2742 * 32 + 32)
+    # Dropout .4, Dense 35 relu, Dropout .4, Dense 1
+    assert _n(model.classifier) == (64 * 35 + 35) + (35 + 1)
+    assert [m.p for m in model.modules() if isinstance(m, torch.nn.Dropout)].count(0.4) == 4
+    model.unfreeze_encoders(4)  # bert_trainable=False, VGG frozen: Phase 2 changes nothing
+    assert not any(p.requires_grad for p in model.text_encoder.parameters())
+    assert not any(p.requires_grad for p in model.image_encoder.parameters())
+    assert model(_batch())["logits"].shape == (2, 1)
+
+
+def test_eann_matches_official_cnn_fusion():
+    model = _official_port("EANN")
+    convs = model.text_proj["convs"]
+    assert [c.kernel_size for c in convs] == [(1, 32), (2, 32), (3, 32), (4, 32)]
+    assert all(c.out_channels == 20 for c in convs)
+    assert model.text_proj["fc1"].in_features == 80 and model.text_proj["fc1"].out_features == 32
+    assert model.image_proj.in_features == 1000  # vgg19(image) = ImageNet logits
+    assert model.classifier.in_features == 64
+    # masked tokens contribute nothing: changing them leaves the output unchanged
+    model.eval()
+    b = _batch(length=12)
+    b["attention_mask"][:, 8:] = 0
+    out1 = model(b)["logits"]
+    b["input_ids"][:, 8:] = 7
+    assert torch.allclose(out1, model(b)["logits"])
+
+
+def test_mvae_objective_matches_official_keras_model():
+    model = _official_port("MVAE")
+    t = model.text_proj
+    assert t["lstm1"].bidirectional and t["lstm1"].hidden_size == 32 and t["lstm2"].hidden_size == 32
+    assert model.image_proj["fc1"].in_features == 4096 and model.image_proj["dec_out"].out_features == 4096
+    assert t["dec_out"].out_features == model.vocab_size
+    assert [m.out_features for m in model.classifier if isinstance(m, torch.nn.Linear)] == [64, 32, 1]
+
+    b = _batch()
+    model.eval()
+    out = model(b)
+    assert out["logits"].shape == (2, 1) and out["model_loss"].ndim == 0
+    # the L2 term is lambda * sum(W^2) over the regularized kernels
+    l2 = model._l2().item()
+    with torch.no_grad():
+        model.image_proj["fc1"].weight.mul_(2)
+    w = model.image_proj["fc1"].weight.detach()
+    assert model._l2().item() - l2 == pytest.approx(0.05 * 3 * (w / 2).pow(2).sum().item(), rel=1e-4)
+    # eval uses z_mean (deterministic); training samples z with std 0.01 noise
+    assert torch.equal(model(b)["logits"], model(b)["logits"])
+    model.train()
+    out = model(b)
+    out["model_loss"].backward()
+    assert t["dec_out"].weight.grad is not None and model.image_proj["dec_out"].weight.grad is not None
+
+
+def test_model_loss_is_added_to_combined_loss():
+    from mmd_core.losses.combined_loss import CombinedLoss
+
+    loss = CombinedLoss(pos_weight=1.0, contrastive_lambda=0.0, aux_lambda=0.0, ablation_mode="text_image")
+    logits, labels = torch.zeros(4, 1), torch.tensor([0.0, 1.0, 0.0, 1.0])
+    base = loss(logits=logits, labels=labels, output_dict={"logits": logits})["loss"]
+    extra = loss(logits=logits, labels=labels, output_dict={"logits": logits, "model_loss": torch.tensor(2.5)})
+    assert extra["loss"].item() == pytest.approx(base.item() + 2.5)
+    assert extra["model_loss"].item() == pytest.approx(2.5)
+
+
+def _classical_dir(tmp_path: Path) -> Path:
+    df = make_table(600, seed=3)
+    df["split"] = np.where(np.arange(600) % 5 == 0, "val", np.where(np.arange(600) % 5 == 1, "test", "train"))
+    df.to_csv(tmp_path / "gossipcop.csv", index=False)
+    report = {"passed": True, "failures": [], "image_modalities_allowed": False, "image_rate_by_label": {}}
+    (tmp_path / "leakage_report.json").write_text(__import__("json").dumps(report))
+    return tmp_path
+
+
+@pytest.mark.parametrize("arch", ["TfidfLR", "TfidfSVM"])
+def test_classical_baselines_learn_and_tune_on_val(tmp_path, arch):
+    from projects.gossipcop.baselines.classical import run_classical
+
+    processed = _classical_dir(tmp_path)
+    config = {"ablation_mode": "text_only",
+              "model": {"architecture": arch, "baseline": {"C_grid": [0.1, 1.0]}},
+              "data": {"random_seed": 42},
+              "training": {"early_stopping_metric": "auc_roc"},
+              "paths": {"processed_dir": str(processed), "checkpoint_dir": str(tmp_path / "exp")}}
+    result = run_classical(config, "cls")
+    # 'rumor!' vs 'news' separates the synthetic classes perfectly
+    assert result["test_metrics"]["auc_roc"] > 0.99
+    assert result["test_metrics"]["threshold"] == result["val_metrics"]["best_threshold"]
+    assert result["best_C"] in (0.1, 1.0)
+    assert (tmp_path / "exp" / "cls" / "results" / "results.json").exists()
+
+    config["ablation_mode"] = "text_image"  # image modes stay blocked
+    with pytest.raises(RuntimeError, match="image modalities are blocked"):
+        run_classical(config, "cls")
 
 
 class _SyntheticMultimodal(torch.utils.data.Dataset):
@@ -173,7 +398,7 @@ class _SyntheticMultimodal(torch.utils.data.Dataset):
         self.y = (torch.rand(n, generator=g) < 0.3).float()
         self.y[:2] = torch.tensor([0.0, 1.0])  # both classes in every loader batch set
         self.ids = torch.randint(5, 100, (n, 12), generator=g)
-        self.img = torch.randn(n, 3, 64, 64, generator=g)
+        self.img = torch.randn(n, 3, 224, 224, generator=g)  # Swin needs its native input size
         self.meta = torch.randn(n, 3, generator=g)
 
     def __len__(self):
@@ -185,15 +410,15 @@ class _SyntheticMultimodal(torch.utils.data.Dataset):
                 "pixel_values": self.img[i], "metadata": self.meta[i]}
 
 
-@pytest.mark.parametrize("config_name", ["text_only_bert", "mdvt", "cbfake"])
+@pytest.mark.parametrize("config_name", ["text_only_bert", "text_cnn", "mdvt", "cbfake", "spotfake", "eann", "mvae"])
 def test_baselines_train_end_to_end_with_shared_trainer(tmp_path, config_name):
     from mmd_core.pipeline import load_project_config, run_experiment
     from projects.gossipcop.baselines import build_baseline
 
-    tiny_bert = "hf-internal-testing/tiny-random-BertModel"
+    tiny_bert = TINY_BERT
     config = load_project_config(f"configs/baselines/{config_name}.yaml", REPO_ROOT / "projects" / "gossipcop")
     config["model"]["text_model_name"] = tiny_bert
-    config["model"]["baseline"]["image_pretrained"] = False
+    config["model"]["baseline"].update(TEST_BASELINE_CFG)
     config["metadata_features"] = ["a", "b", "c"]
     config["paths"]["checkpoint_dir"] = str(tmp_path / "experiments")
     config["data"]["num_workers"] = 0

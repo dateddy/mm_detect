@@ -1,22 +1,23 @@
 # projects/gossipcop/configs/baselines/cbfake.yaml
-# CB-Fake inspired baseline: BERT + capsule image branch + metadata.
-# Baselines are trained by the shared mmd_core Trainer (same loss, schedule,
-# early stopping, threshold tuning). They use BERT like the original papers;
-# contrastive and aux losses are off (the baselines have no such heads).
+# CB-Fake (Palani et al., MTAP 2022, doi 10.1007/s11042-021-11782-3): BERT text
+# features + CapsNet image features (dynamic routing, trained from scratch),
+# concatenated -> dense layers. The paper has no metadata branch -> text_image.
+# Open choices (image size, capsule sizes, dense widths): see
+# BRAIN/08_BASELINES_SPEC.md.
 
-ablation_mode: full
+ablation_mode: text_image
 experiment_name: baseline_cbfake
 output_dir: outputs/baseline_cbfake
 model:
   architecture: CBFake
   text_model_name: bert-base-uncased
   baseline:
-    caps_output_dim: 256
-    dropout: 0.4
-    metadata_hidden_dims:
-    - 32
-    - 64
-    - 128
+    caps_image_size: 32
+    caps_out_capsules: 10
+    caps_out_dim: 16
+    routing_iterations: 3
+    classifier_hidden: 256
+    dropout: 0.3
 loss:
   contrastive_lambda: 0.0
   aux_lambda: 0.0
