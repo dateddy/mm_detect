@@ -1,0 +1,36 @@
+{
+  "run_id": "baseline_tfidf_svm/s44_20260930-144333",
+  "experiment": "baseline_tfidf_svm",
+  "seed": 44,
+  "dry_run": false,
+  "runs_root": "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\gossipcop\\runs",
+  "mode": "text_only",
+  "status": "success",
+  "started_at": "2026-09-30T14:43:33",
+  "command": "projects/gossipcop/scripts/run_experiments.py --names baseline_tfidf_lr baseline_tfidf_svm baseline_text_cnn baseline_mdvt baseline_cbfake baseline_spotfake baseline_eann baseline_mvae --seeds 42 43 44 --device cpu",
+  "git_commit": "6f0794814150658db3411d8e602e9f7af0c847c9",
+  "git_dirty": true,
+  "environment": {
+    "python": "3.13.2",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "host": "LAPTOP-N6G303L1",
+    "device": "cpu",
+    "torch": "2.6.0+cpu",
+    "transformers": "5.5.4",
+    "timm": "1.0.26",
+    "sklearn": "1.8.0"
+  },
+  "data": {
+    "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\gossipcop\\data\\processed\\gossipcop.csv": {
+      "md5": "063f72e4943b0882887e75c43b7ba154",
+      "bytes": 4222031
+    },
+    "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\gossipcop\\data\\processed\\metadata_scaler.pkl": {
+      "md5": "7bdc19a6800963e808f1cdca38ec3859",
+      "bytes": 879
+    }
+  },
+  "finished_at": "2026-09-30T14:43:35",
+  "note": null,
+  "duration_s": 2.2
+}

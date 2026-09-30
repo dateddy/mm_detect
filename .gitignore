@@ -62,8 +62,8 @@ logs/
 # Weights & Biases
 wandb/
 
-# TensorBoard
-runs/
+# TensorBoard (repo root only: projects/*/runs/ are the run folders, tracked)
+/runs/
 
 # OS
 .DS_Store

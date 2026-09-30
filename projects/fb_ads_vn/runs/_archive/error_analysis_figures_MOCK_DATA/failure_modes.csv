@@ -1,0 +1,5 @@
+Failure Mode,Count,% of Errors,Root Cause,Recommended Fix
+False Positives (Normal→Misleading),22,38.6%,Over-aggressive feature interpretation,Increase FP-penalizing regularization; collect more clean ads
+False Negatives (Misleading→Normal),35,61.4%,Under-representation of misleading patterns,Ensemble boosting; augment training data with hard examples
+High-Confidence Errors,23,40.4%,Model overconfidence on edge cases,Calibration; confidence penalty regularization
+Dominant Feature: platform_count,N/A,36.4%,Model relies too heavily on single feature,Feature regularization; ensemble methods with feature dropout

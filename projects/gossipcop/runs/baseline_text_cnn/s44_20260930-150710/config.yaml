@@ -1,0 +1,94 @@
+ablation_mode: text_only
+paths:
+  data_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\data
+  raw_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\data\raw\fakenewsnet
+  images_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\data\raw\fakenewsnet\images
+  processed_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\data\processed
+  embeddings_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\data\embeddings
+  output_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\outputs
+  log_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\outputs\logs
+  checkpoint_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\experiments
+  runs_dir: C:\Users\Vivobook\Documents\mm_detect\projects\gossipcop\runs
+data:
+  source: fakenewsnet_csv
+  train_split: 0.7
+  val_split: 0.15
+  test_split: 0.15
+  split_seed: 42
+  split_strategy: group_stratified
+  random_seed: 44
+  estimated_pos_rate: 0.23654010099022887
+  use_offline_embeddings: false
+  num_workers: 0
+  pin_memory: true
+model:
+  text_model_name: bert-base-uncased
+  image_model_name: vit_base_patch16_224
+  max_text_len: 64
+  image_size: 224
+  projection_dim: 256
+  num_attn_heads: 8
+  num_attn_layers: 1
+  projection_dropout: 0.1
+  attention_dropout: 0.1
+  use_selective_attention: true
+  attn_gate_init_logit: -2.0
+  sample_gate_hidden: 64
+  sample_gate_init_bias: -1.0
+  classifier_dropout: 0.3
+  aux_dropout: 0.2
+  architecture: TextCNN
+  baseline:
+    embedding_dim: 300
+    filter_windows:
+    - 3
+    - 4
+    - 5
+    feature_maps: 100
+    dropout: 0.5
+metadata_features:
+- text_length
+- title_word_count
+- caps_word_ratio
+- punct_ratio
+- quote_count
+- lexical_diversity
+- sentiment_compound
+- sentiment_magnitude
+- log_tweet_count
+training:
+  save_last_checkpoint: true
+  batch_size: 16
+  accumulation_steps: 2
+  max_epochs: 30
+  patience: 8
+  early_stopping_metric: auc_roc
+  lr_fusion: 0.0003
+  lr_encoders: 2.0e-06
+  weight_decay: 0.01
+  warmup_steps: 400
+  lr_min: 1.0e-07
+  freeze_encoder_epochs: 0
+  unfreeze_top_k_blocks: 4
+  modality_dropout: 0.0
+  text_modality_dropout_p: 0.0
+  image_modality_dropout_p: 0.15
+  gradient_clip: 1.0
+  use_amp: false
+  device: cuda
+loss:
+  cls_loss_type: bce
+  label_smoothing: 0.0
+  focal_alpha: 0.5
+  focal_gamma: 2.0
+  focal_gamma_pos: 1.0
+  focal_gamma_neg: 4.0
+  contrastive_lambda: 0.0
+  contrastive_temperature_init: 0.07
+  aux_lambda: 0.0
+logging:
+  log_interval: 50
+  diag_interval: 200
+  log_to_wandb: false
+  wandb_project: misinfo_detect_gossipcop
+experiment_name: baseline_text_cnn

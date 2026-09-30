@@ -1,0 +1,57 @@
+{
+  "mode": "no_attention",
+  "config_path": "configs/ablation/no_attention.yaml",
+  "status": "success",
+  "duration_seconds": 2076.540218114853,
+  "duration_human": "34.6 min",
+  "verification": {
+    "mode": "full_no_attention",
+    "total_params": 221396932,
+    "trainable_params": 1190596,
+    "has_text": true,
+    "has_image": true,
+    "has_metadata": true
+  },
+  "best_val_metrics": {
+    "metric_name": "auc_roc",
+    "value": 0.9605703750985157
+  },
+  "test_metrics": {
+    "accuracy": 0.7448846321288637,
+    "precision": 0.8968421052631579,
+    "recall": 0.6358208955223881,
+    "f1_macro": 0.744882262857836,
+    "f1_binary": 0.7441048034934498,
+    "auc_roc": 0.9001820833138383,
+    "auc_pr": 0.9259761295417773,
+    "threshold": 0.8900000000000002,
+    "f1_macro_at_05": 0.8094787830529844,
+    "accuracy_at_05": 0.8171528080104484,
+    "best_threshold": 0.8900000000000002,
+    "recall_pos": 0.6358208955176432,
+    "recall_neg": 0.8975966562079666,
+    "precision_pos": 0.8968421052537174,
+    "precision_neg": 0.6377134372632687,
+    "f1_pos": 0.7441047986319712,
+    "f1_neg": 0.7456597173590127,
+    "miss_rate": 0.3641791044748942,
+    "false_alarm_rate": 0.10240334378158408,
+    "confusion_matrix": {
+      "tn": 859,
+      "fp": 98,
+      "fn": 488,
+      "tp": 852
+    },
+    "pos_rate": 0.413582934262081,
+    "pos_rate_at_05": 0.6173269481932956,
+    "proba_min": 0.0017876619240269065,
+    "proba_mean": 0.5955811142921448,
+    "proba_max": 0.9994363188743591,
+    "proba_std": 0.39206990599632263,
+    "logit_mean": 0.83010333776474,
+    "logit_std": 3.2636256217956543
+  },
+  "best_epoch": 3,
+  "early_stopped": true,
+  "run_dir": "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\fb_ads_vn\\runs\\no_attention\\legacy_20260524"
+}

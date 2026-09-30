@@ -1,0 +1,57 @@
+{
+  "mode": "image_metadata",
+  "config_path": "configs/ablation/image_metadata_only.yaml",
+  "status": "success",
+  "duration_seconds": 2634.2497186660767,
+  "duration_human": "43.9 min",
+  "verification": {
+    "mode": "image_metadata",
+    "total_params": 86311747,
+    "trainable_params": 513091,
+    "has_text": false,
+    "has_image": true,
+    "has_metadata": true
+  },
+  "best_val_metrics": {
+    "metric_name": "auc_roc",
+    "value": 0.8914026069716274
+  },
+  "test_metrics": {
+    "accuracy": 0.6016543317370483,
+    "precision": 0.9224652087475149,
+    "recall": 0.34626865671641793,
+    "f1_macro": 0.5854602667051669,
+    "f1_binary": 0.5035268583830711,
+    "auc_roc": 0.8304624994151499,
+    "auc_pr": 0.8679431063636283,
+    "threshold": 0.9500000000000002,
+    "f1_macro_at_05": 0.7385898070262247,
+    "accuracy_at_05": 0.739660426643448,
+    "best_threshold": 0.9500000000000002,
+    "recall_pos": 0.34626865671383383,
+    "recall_neg": 0.9592476488927978,
+    "precision_pos": 0.9224652087291756,
+    "precision_neg": 0.5117056856158768,
+    "f1_pos": 0.5035268544088719,
+    "f1_neg": 0.6673936704852602,
+    "miss_rate": 0.6537313432787035,
+    "false_alarm_rate": 0.04075235109675285,
+    "confusion_matrix": {
+      "tn": 918,
+      "fp": 39,
+      "fn": 876,
+      "tp": 464
+    },
+    "pos_rate": 0.21898127993034391,
+    "pos_rate_at_05": 0.48062690465824986,
+    "proba_min": 0.002332580043002963,
+    "proba_mean": 0.5151801109313965,
+    "proba_max": 0.9997230172157288,
+    "proba_std": 0.3704370856285095,
+    "logit_mean": 0.5041075348854065,
+    "logit_std": 3.239027500152588
+  },
+  "best_epoch": 5,
+  "early_stopped": true,
+  "run_dir": "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\fb_ads_vn\\runs\\image_metadata\\legacy_20260524"
+}

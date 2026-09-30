@@ -1,0 +1,57 @@
+{
+  "mode": "no_gating",
+  "config_path": "configs/ablation/no_gating.yaml",
+  "status": "success",
+  "duration_seconds": 2095.2836706638336,
+  "duration_human": "34.9 min",
+  "verification": {
+    "mode": "full_no_gating",
+    "total_params": 221383493,
+    "trainable_params": 1177157,
+    "has_text": true,
+    "has_image": true,
+    "has_metadata": true
+  },
+  "best_val_metrics": {
+    "metric_name": "auc_roc",
+    "value": 0.9604400470412452
+  },
+  "test_metrics": {
+    "accuracy": 0.7962559860687853,
+    "precision": 0.844391785150079,
+    "recall": 0.7977611940298508,
+    "f1_macro": 0.7925009766967114,
+    "f1_binary": 0.8204144282425173,
+    "auc_roc": 0.8939756546421496,
+    "auc_pr": 0.9146210187629863,
+    "threshold": 0.5800000000000002,
+    "f1_macro_at_05": 0.7994629063124223,
+    "accuracy_at_05": 0.804092294296909,
+    "best_threshold": 0.5800000000000002,
+    "recall_pos": 0.7977611940238973,
+    "recall_neg": 0.7941483803469785,
+    "precision_pos": 0.8443917851434093,
+    "precision_neg": 0.7371483996048774,
+    "f1_pos": 0.8204144232402526,
+    "f1_neg": 0.7645875201501414,
+    "miss_rate": 0.20223880596864002,
+    "false_alarm_rate": 0.2058516196425721,
+    "confusion_matrix": {
+      "tn": 760,
+      "fp": 197,
+      "fn": 271,
+      "tp": 1069
+    },
+    "pos_rate": 0.5511536787113627,
+    "pos_rate_at_05": 0.5685676969960819,
+    "proba_min": 0.001136384322308004,
+    "proba_mean": 0.5499764680862427,
+    "proba_max": 0.9993878602981567,
+    "proba_std": 0.4239548444747925,
+    "logit_mean": 0.4144406020641327,
+    "logit_std": 3.810694694519043
+  },
+  "best_epoch": 4,
+  "early_stopped": true,
+  "run_dir": "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\fb_ads_vn\\runs\\no_gating\\legacy_20260524"
+}

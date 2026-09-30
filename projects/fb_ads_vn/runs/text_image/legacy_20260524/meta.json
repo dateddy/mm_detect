@@ -1,0 +1,17 @@
+{
+  "run_id": "text_image/legacy_20260524",
+  "experiment": "text_image",
+  "seed": null,
+  "dry_run": false,
+  "runs_root": "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\fb_ads_vn\\runs",
+  "mode": "text_image",
+  "status": "legacy",
+  "started_at": "2026-05-24T00:25:01",
+  "git_commit": null,
+  "git_dirty": null,
+  "note": "legacy: 2026-05-24 run migrated on 2026-09-30; made before 282c9a4 (test threshold from the last val epoch, no set_seed) -> rerun per BRAIN/06_GPU_RUNBOOK.md \u00a71",
+  "migrated_from": [
+    "outputs\\ablation_text_image\\results.json",
+    "experiments\\ablation_text_image\\checkpoints\\epoch_006_auc_roc_0.9611.pt"
+  ]
+}

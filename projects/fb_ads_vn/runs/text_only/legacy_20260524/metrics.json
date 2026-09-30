@@ -1,0 +1,57 @@
+{
+  "mode": "text_only",
+  "config_path": "configs/model/text_only.yaml",
+  "status": "success",
+  "duration_seconds": 2099.0202379226685,
+  "duration_human": "35.0 min",
+  "verification": {
+    "mode": "text_only",
+    "total_params": 134646273,
+    "trainable_params": 238593,
+    "has_text": true,
+    "has_image": false,
+    "has_metadata": false
+  },
+  "best_val_metrics": {
+    "metric_name": "auc_roc",
+    "value": 0.9654081628464468
+  },
+  "test_metrics": {
+    "accuracy": 0.8397910317805833,
+    "precision": 0.8715596330275229,
+    "recall": 0.8507462686567164,
+    "f1_macro": 0.8359606660808601,
+    "f1_binary": 0.8610271903323263,
+    "auc_roc": 0.8921325972020774,
+    "auc_pr": 0.9054962175608643,
+    "threshold": 0.5500000000000002,
+    "f1_macro_at_05": 0.8426971888200265,
+    "accuracy_at_05": 0.8467566390944711,
+    "best_threshold": 0.5500000000000002,
+    "recall_pos": 0.8507462686503676,
+    "recall_neg": 0.8244514106496923,
+    "precision_pos": 0.8715596330208597,
+    "precision_neg": 0.797775530831165,
+    "f1_pos": 0.8610271853265533,
+    "f1_neg": 0.8108941368224118,
+    "miss_rate": 0.14925373134216977,
+    "false_alarm_rate": 0.17554858933985842,
+    "confusion_matrix": {
+      "tn": 789,
+      "fp": 168,
+      "fn": 200,
+      "tp": 1140
+    },
+    "pos_rate": 0.5694383979103178,
+    "pos_rate_at_05": 0.5772747061384415,
+    "proba_min": 7.920652569737285e-05,
+    "proba_mean": 0.5576332807540894,
+    "proba_max": 0.9999942779541016,
+    "proba_std": 0.4414794147014618,
+    "logit_mean": 0.5720995664596558,
+    "logit_std": 5.483465194702148
+  },
+  "best_epoch": 11,
+  "early_stopped": true,
+  "run_dir": "C:\\Users\\Vivobook\\Documents\\mm_detect\\projects\\fb_ads_vn\\runs\\text_only\\legacy_20260524"
+}
