@@ -16,8 +16,8 @@
 | SpotFake | **code gốc** `shiivangii/SpotFake` | text_image | code + test xong; chờ data ảnh hợp lệ + GPU |
 | EANN⁻ | **code gốc** `yaqingwang/EANN-KDD18` | text_image | như trên |
 | MVAE | **code gốc** `dhruvkhattar/MVAE` | text_image | như trên |
-| MDVT-MS | chỉ có abstract (full text bị chặn 403) | text_image | sửa theo paper; còn nhiều điểm [C] |
-| CB-Fake | chỉ có abstract (paywall) | text_image | sửa theo paper; còn nhiều điểm [C] |
+| MDVT-MS | **full text** (PDF do bạn cung cấp, 2026-09-30) | text_image | theo paper; còn 2 điểm [C] (p, độ rộng lớp ẩn) |
+| CB-Fake | **full text** (PDF do bạn cung cấp, 2026-09-30) | text_image | theo paper (Table 9 đầy đủ); còn vài điểm [C] nhỏ |
 
 Chưa làm vì cần thân bài (dữ liệu hiện chỉ có tiêu đề): **TLFND**, **SAFE**, **SpotFake+** (xem §4).
 
@@ -83,32 +83,39 @@ Test kiểm tra: kernel size và số filter; token bị mask không ảnh hư�
 
 Test kiểm tra: kích thước từng lớp; L2 đúng bằng λ·ΣW²; eval tất định; gradient chảy về cả hai decoder; `CombinedLoss` cộng `model_loss`.
 
-### MDVT-MS (chỉ có abstract)
-Những gì abstract xác nhận: vision Transformer thay cho CNN; bản tốt nhất MDVT-MS = MacBERT + **Swin Transformer** + gộp bằng **max**; paper so sánh nhiều cách gộp; đánh giá trên Weibo.
-| Mục | Bản cài đặt |
-|---|---|
-| Text | **[C]** `bert-base-uncased` [CLS]. MacBERT chỉ có bản tiếng Trung; kiến trúc giống BERT |
-| Ảnh | **[C]** `swin_base_patch4_window7_224` (paper không nói bản Swin nào), pooled |
-| Fusion | max (mặc định); `concat` / `avg` có sẵn để so sánh |
-| Projection trước khi max | **[C]** Linear → 768 cho cả hai nhánh (bắt buộc để max từng phần tử khi hai chiều khác nhau) |
-| Classifier | **[C]** 768 → 256 ReLU → Dropout 0.3 → 1 |
-| Metadata | không có (paper không có) |
-Phase 2 mở băng top-k block của cả BERT và Swin **[P]**.
+### MDVT-MS (full text, MLNLP 2023, tr. 121–125)
+| Mục | Paper | Bản cài đặt |
+|---|---|---|
+| Text | MacBERT-base, vector [CLS] = r_TE; r_t = W_tf · r_TE (§3.2, **tuyến tính, không activation**) | `bert-base-uncased` [CLS] → Linear. MacBERT chỉ có bản tiếng Trung; Table 3 cho thấy BERT kém MacBERT khoảng 1 điểm |
+| Ảnh | Swin-B, ảnh 3×224×224, bài nhiều ảnh thì lấy ảnh đầu; r_v = ReLU(W_vf · r_IE) (§3.3) | `swin_base_patch4_window7_224` pooled → Linear → ReLU |
+| Fusion | concatenate / maximum / add / average (§3.4) | cả 4; mặc định **average** |
+| MDVT-MS dùng cách gộp nào | **Paper mâu thuẫn**: abstract ghi *maximum*; mục đóng góp, §4.5.1 và Table 2 ghi *average* (0.9449). Table 3 ghi "maximum" nhưng cặp MacBERT+Swin-B lại ra đúng 0.9449 | chọn **average** vì phần lớn chỗ trong paper ghi như vậy; `fusion_method: max` vẫn chạy được |
+| Detector | 2 lớp FC + softmax, cross-entropy (§3.5) | 2 Linear (ReLU ở giữa) + BCE một logit (tương đương) |
+| p và độ rộng lớp ẩn | chỉ có trong Figure 2 dạng ảnh ("Value in (·)"), không đọc được từ text | **[C]** p = 768, lớp ẩn 256 |
+| Dropout | không nhắc | 0 |
+| Fine-tune | "finetune all the parameters" (§4.2) | **[P]** Phase 2 chỉ mở top-k block |
+| Max length | 50 | **[P]** 64 (dùng chung cho dataset) |
+| Đánh giá | Weibo, chia **train/val 8:2, không có test riêng** | split 70/15/15 của mình |
 
-### CB-Fake (chỉ có abstract)
-Những gì abstract và các tóm tắt xác nhận: BERT cho text; CapsNet với routing-by-agreement cho ảnh, thay cho CNN; ghép hai vector rồi đưa qua dense layer; báo cáo GossipCop acc 92%.
-| Mục | Bản cài đặt |
-|---|---|
-| CapsNet | Sabour 2017 nguyên bản: Conv 256@9×9 → PrimaryCaps 32×8D @9×9 stride 2 → routing 3 vòng → capsule đầu ra, train từ đầu |
-| Kích thước ảnh vào CapsNet | **[C]** 32×32 (CapsNet gốc dùng 28×28; nếu dùng 224 sẽ có 346k capsule, không chạy nổi) |
-| Capsule đầu ra | **[C]** 10 × 16D (giống DigitCaps gốc), flatten thành 160-d |
-| Text | `bert-base-uncased` [CLS] |
-| Classifier | **[C]** concat → 256 ReLU → Dropout 0.3 → 1 |
-| Nhánh LSTM | Một snippet trên ResearchGate có nhắc "LSTM networks", nhưng **chưa xác minh được**, nên chưa đưa vào |
-| Metadata | không có |
-Test kiểm tra: `squash` và routing khớp từng bước với Procedure 1 của Sabour (viết lại tay); lưới 8×8×32 capsule.
+### CB-Fake (full text, MTAP 81:5587–5620)
+| Mục | Paper | Bản cài đặt |
+|---|---|---|
+| Text | BERT-base-uncased, 768 → Dropout 0.2 → FC 768 → FC 32 = F_textual (§4.3.1, §5.3) | giống; activation của 2 lớp FC **[C]** ReLU |
+| CapsNet COL | in 1 kênh, 256 filter, kernel 9 (Table 9) | giống: ảnh RGB được un-normalize, đổi sang ảnh xám (luminance) rồi resize |
+| CapsNet PCL | 8 capsule, 256 → 32 kênh, kernel 9 | giống (Conv 256→32×8, stride 2) |
+| CapsNet CCL | 2 capsule (bằng số lớp), num_routes 32×6×6, 8 → 16 | giống → 2×16 = F_visual 32-d. 32×6×6 ⇒ ảnh vào **28×28** |
+| Routing | routing-by-agreement, t vòng (Algorithm 1) | **[C]** t = 3 (paper không cho số) |
+| Loss của CapsNet | margin loss m⁺=0.9, m⁻=0.1, λ=0.5 (eq. 8–10) | giống, cộng vào loss qua `model_loss` với trọng số **[C]** 1.0 |
+| Fusion | "concatenation" nhưng mô tả là **trung bình từng phần tử 50-50** → 32-d (§4.4) | 0.5·text + 0.5·visual |
+| Classifier | FFN + softmax; Fig. 3 có một hidden layer | **[C]** Linear 32 → 32 ReLU → 1 |
+| Cách train | BERT (10 epoch, AdamW 2e-5, batch 32, max_len 128) và CapsNet (batch 100, 30 epoch) train **riêng**, sau đó ghép | **[P]** train chung end-to-end qua Trainer; max_len 64 |
+| Tiền xử lý | bỏ stopword bằng NLTK | **[C]** không bỏ (BERT cần câu nguyên vẹn; bảng so sánh dùng chung dữ liệu) |
+| Nhánh LSTM | **không có** trong paper (snippet ResearchGate lúc trước là sai) | không có |
+| Đánh giá | GossipCop 20,007 mẫu, chia **train/test 70:30, không có val** | split 70/15/15 của mình |
 
-**Cần bạn gửi PDF của MDVT và CB-Fake** để thay các điểm [C] ở hai model này bằng thông số thật.
+Test kiểm tra: kích thước từng lớp đúng Table 9 (1152 route, 2×16); margin loss khớp eq. 8 với giá trị tính tay; fusion đúng bằng 0.5/0.5; `squash` và routing khớp từng bước với Procedure 1.
+
+**Ghi chú về số liệu CB-Fake:** Table 10 báo CB-Fake trên GossipCop có F1 0.84, **thấp hơn BERT text-only (0.94)**, dù accuracy cao hơn 1 điểm. Theo Table 12, SVM đạt 0.497 accuracy trên GossipCop; TLFND sau đó báo SVM đạt 0.498 và SpotFake+ đạt 0.856 (trùng với 0.856 ở đây). Nhiều khả năng các paper sau chép lại số baseline từ paper trước chứ không tự chạy lại.
 
 ---
 
@@ -132,7 +139,7 @@ Text-CNN đạt val AUC tốt nhất ở epoch 3 và early stop ở epoch 12 c�
 | 2. Unit test | Kích thước, số tham số, công thức (squash/routing, L2, fusion, mask) | `tests/test_gossipcop.py` (41 test pass) |
 | 3. End-to-end | Dry run qua Trainer chung trên dữ liệu tổng hợp | cả 7 model neural |
 | 4. Chạy lại code gốc | So output bản port với repo gốc trên cùng trọng số | **chưa**: code gốc viết bằng Keras/TF1 và Python 2, cần dựng môi trường riêng. Hiện chỉ đối chiếu bằng đọc code và đếm tham số |
-| 5. Tái tạo số liệu paper | Chạy trên dataset và split của họ | **không làm được**: không có dữ liệu Weibo/Twitter của họ |
+| 5. Tái tạo số liệu paper | Chạy trên dataset và split của họ | MDVT, SpotFake, EANN, MVAE: **không làm được** (không có dữ liệu Weibo/Twitter). CB-Fake: **có thể** khi có dữ liệu FakeNewsNet đầy đủ (chia 70:30 như paper), để đối chiếu với con số 0.92 |
 
 Lưu ý khi so với số liệu các paper báo cáo: TLFND báo SVM đạt 0.498 và CNN 0.796 accuracy trên GossipCop. TF-IDF+SVM của mình đạt **0.846**. Điều này cho thấy baseline trong các paper thường được tune kém, nên bảng của mình không so trực tiếp được với bảng của họ (khác cả split lẫn cách chọn threshold).
 

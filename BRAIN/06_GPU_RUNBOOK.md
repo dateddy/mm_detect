@@ -71,7 +71,7 @@ python projects/gossipcop/scripts/compare.py
 
 Viết converter (xem `projects/gossipcop/README.md`), đổi `data.source`, chạy lại `prepare_data.py`, rồi chạy **cùng lệnh 2a** (bỏ `--skip-existing` vì split thay đổi). Lần này toàn bộ 22 thí nghiệm × 3 seed sẽ chạy.
 
-Ước lượng thêm cho 5 baseline có ảnh (A100, 3 seed): SpotFake / EANN / MVAE dùng VGG-19 đóng băng, mỗi run khoảng 20–40 phút; MDVT (BERT + Swin-B) khoảng 1–1,5 giờ; CB-Fake (CapsNet 32×32) khoảng 30–45 phút. Lần đầu sẽ tải trọng số VGG-19 (548 MB), Swin-B (350 MB) và BERT-base.
+Ước lượng thêm cho 5 baseline có ảnh (A100, 3 seed): SpotFake / EANN / MVAE dùng VGG-19 đóng băng, mỗi run khoảng 20–40 phút; MDVT (BERT + Swin-B) khoảng 1–1,5 giờ; CB-Fake (BERT + CapsNet ảnh xám 28×28) khoảng 30–45 phút. Lần đầu sẽ tải trọng số VGG-19 (548 MB), Swin-B (350 MB) và BERT-base.
 
 Còn chờ dữ liệu có thân bài (không nằm trong runbook này): TLFND, SAFE, SpotFake+ — xem `BRAIN/08_BASELINES_SPEC.md` §4.
 

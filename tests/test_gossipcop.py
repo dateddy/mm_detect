@@ -197,16 +197,47 @@ def test_capsule_routing_matches_sabour_procedure():
     assert torch.allclose(caps(u), v, atol=1e-5)
 
 
-def test_capsnet_shapes_and_sizes():
+def test_capsnet_matches_cbfake_table9():
     from projects.gossipcop.baselines.models import CapsNet
 
-    net = CapsNet(image_size=32, out_caps=10, out_dim=16, iterations=3)
-    # 32 -> conv 9x9 -> 24 -> primary 9x9 stride 2 -> 8x8 grid x 32 capsules of 8D
-    assert net.routing.W.shape == (1, 32 * 8 * 8, 10, 16, 8)
-    out = net(torch.randn(2, 3, 224, 224))  # resized internally
-    assert out.shape == (2, 160)
-    # each routed capsule is a squashed vector: length < 1
-    assert (out.view(2, 10, 16).norm(dim=-1) < 1).all()
+    net = CapsNet()  # defaults = Table 9
+    assert (net.conv1.in_channels, net.conv1.out_channels, net.conv1.kernel_size) == (1, 256, (9, 9))
+    assert net.primary.out_channels == 32 * 8 and net.primary.kernel_size == (9, 9) and net.primary.stride == (2, 2)
+    # 28 -> 20 -> 6x6 grid: 32*6*6 = 1152 routes of 8D -> 2 class capsules of 16D
+    assert net.routing.W.shape == (1, 32 * 6 * 6, 2, 16, 8)
+    out = net(torch.randn(2, 3, 224, 224))  # RGB 224 -> grayscale 28 internally
+    assert out.shape == (2, 2, 16) and net.out_dim == 32
+    assert (out.norm(dim=-1) < 1).all()     # squashed capsules
+
+
+def test_margin_loss_matches_eq8():
+    from projects.gossipcop.baselines.models import margin_loss
+
+    caps = torch.zeros(1, 2, 16)
+    caps[0, 0, 0], caps[0, 1, 0] = 0.95, 0.5   # |v_0| = 0.95, |v_1| = 0.5
+    # true class 1: max(0, 0.9 - 0.5)^2 + 0.5 * max(0, 0.95 - 0.1)^2
+    assert margin_loss(caps, torch.tensor([1.0])).item() == pytest.approx(0.4 ** 2 + 0.5 * 0.85 ** 2)
+    # true class 0: 0 + 0.5 * (0.5 - 0.1)^2
+    assert margin_loss(caps, torch.tensor([0.0])).item() == pytest.approx(0.5 * 0.4 ** 2)
+
+
+def test_cbfake_matches_paper():
+    model = _official_port("CBFake")
+    t = model.text_proj
+    assert t[0].p == 0.2 and (t[1].out_features, t[3].out_features) == (768, 32)
+    assert model.classifier[0].in_features == 32  # 50-50 average keeps 32 dims
+    b = _batch()
+    model.eval()
+    out = model(b)
+    assert out["logits"].shape == (2, 1) and "model_loss" not in out  # no label -> no margin loss
+    b["label"] = torch.tensor([0.0, 1.0])
+    captured = {}
+    model.classifier.register_forward_hook(lambda m, i, o: captured.setdefault("x", i[0]))
+    out = model(b)
+    assert out["model_loss"].item() > 0
+    caps = model.image_proj(b["pixel_values"]).flatten(1)
+    ref = 0.5 * model.text_proj(model._text(b)) + 0.5 * caps
+    assert torch.allclose(captured["x"], ref, atol=1e-5)
 
 
 def test_text_cnn_matches_kim_2014():
@@ -230,7 +261,7 @@ def test_text_cnn_matches_kim_2014():
     assert out["logits"].shape == (3, 1)  # inputs shorter than the widest window are padded
 
 
-@pytest.mark.parametrize("fusion", ["max", "avg", "concat"])
+@pytest.mark.parametrize("fusion", ["max", "avg", "add", "concat"])
 def test_mdvt_fusion(fusion):
     from projects.gossipcop.baselines import build_baseline
 
@@ -250,10 +281,13 @@ def test_mdvt_fusion(fusion):
     batch = {"input_ids": torch.randint(5, 100, (2, 6)), "attention_mask": torch.ones(2, 6, dtype=torch.long),
              "pixel_values": torch.randn(2, 3, 224, 224)}
     model(batch)
-    t = model.text_proj(model._text(batch))
-    v = model.image_proj(model.image_encoder(batch["pixel_values"]))
-    ref = {"max": torch.maximum(t, v), "avg": (t + v) / 2, "concat": torch.cat([t, v], 1)}[fusion]
+    t = model.text_proj(model._text(batch))                              # r_t = W_tf r_TE (no activation)
+    v = model.image_proj(model.image_encoder(batch["pixel_values"]))     # r_v = ReLU(W_vf r_IE)
+    assert isinstance(model.text_proj, torch.nn.Linear) and (v >= 0).all()
+    ref = {"max": torch.maximum(v, t), "avg": (v + t) / 2, "add": v + t, "concat": torch.cat([v, t], 1)}[fusion]
     assert torch.allclose(captured["x"], ref, atol=1e-5)
+    # detector: two fully connected layers
+    assert sum(isinstance(m, torch.nn.Linear) for m in model.classifier) == 2
 
 
 def test_vgg19_reads_the_layer_each_paper_uses():

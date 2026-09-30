@@ -1,9 +1,9 @@
 # projects/gossipcop/configs/baselines/cbfake.yaml
-# CB-Fake (Palani et al., MTAP 2022, doi 10.1007/s11042-021-11782-3): BERT text
-# features + CapsNet image features (dynamic routing, trained from scratch),
-# concatenated -> dense layers. The paper has no metadata branch -> text_image.
-# Open choices (image size, capsule sizes, dense widths): see
-# BRAIN/08_BASELINES_SPEC.md.
+# CB-Fake (Palani et al., MTAP 2022, doi 10.1007/s11042-021-11782-3):
+# BERT [CLS] -> Dropout 0.2 -> FC 768 -> FC 32; CapsNet of Table 9 (grayscale
+# 28x28, 2 class capsules x 16D = 32-d) trained with the margin loss;
+# 50-50 average of the two 32-d vectors -> hidden layer -> fake/real.
+# No metadata -> text_image. Open choices: see BRAIN/08_BASELINES_SPEC.md.
 
 ablation_mode: text_image
 experiment_name: baseline_cbfake
@@ -12,12 +12,16 @@ model:
   architecture: CBFake
   text_model_name: bert-base-uncased
   baseline:
-    caps_image_size: 32
-    caps_out_capsules: 10
+    text_dropout: 0.2
+    feature_dim: 32
+    caps_image_size: 28
+    caps_in_channels: 1
+    caps_out_capsules: 2
     caps_out_dim: 16
     routing_iterations: 3
-    classifier_hidden: 256
-    dropout: 0.3
+    text_weight: 0.5            # "50-50 weightage" (Sec. 4.4)
+    margin_loss_weight: 1.0
+    classifier_hidden: 32
 loss:
   contrastive_lambda: 0.0
   aux_lambda: 0.0

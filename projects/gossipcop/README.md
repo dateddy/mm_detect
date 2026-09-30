@@ -71,8 +71,8 @@ assign `group_id` (see `adapter/splits.py`). Then set `data.source: <name>` and
 | `spotfake.yaml` | SpotFake | official code (`shiivangii/SpotFake`) | text_image |
 | `eann.yaml` | EANN⁻ (no event discriminator) | official code (`yaqingwang/EANN-KDD18`) | text_image |
 | `mvae.yaml` | MVAE | official code (`dhruvkhattar/MVAE`) | text_image |
-| `mdvt.yaml` | MDVT-MS (BERT + Swin, max fusion) | paper abstract | text_image |
-| `cbfake.yaml` | CB-Fake (BERT + CapsNet with dynamic routing) | paper abstract | text_image |
+| `mdvt.yaml` | MDVT-MS (BERT + Swin-B, average fusion) | paper (full text) | text_image |
+| `cbfake.yaml` | CB-Fake (BERT + CapsNet of Table 9, margin loss, 50-50 average) | paper (full text) | text_image |
 
 Architectures and objectives follow the source; training is shared (one-logit
 BCE, early stopping on val AUC, threshold tuned on val), so every row of the

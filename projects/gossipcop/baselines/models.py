@@ -151,32 +151,56 @@ class RoutingCapsules(nn.Module):
         return v                                          # (B, out_caps, out_dim)
 
 
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+
 class CapsNet(nn.Module):
     """
-    CapsNet of Sabour et al. (2017) used as an image feature extractor, trained from scratch:
-    Conv 256@9x9 -> PrimaryCaps 32 x 8D @9x9 stride 2 -> routed capsules (default 10 x 16D).
-    Images are resized to ``image_size`` first (CapsNet was defined on 28x28 inputs).
+    CapsNet of Sabour et al. (2017) with the layer sizes of CB-Fake's Table 9, trained from scratch:
+    COL Conv 1->256 @9x9 -> PCL 8 x 32 channels @9x9 stride 2 (32*6*6 = 1152 capsules of 8D on a
+    28x28 input) -> CCL ``out_caps`` class capsules of 16D by routing-by-agreement.
+    The ImageNet-normalized RGB input is un-normalized, converted to luminance (in_channels=1)
+    and resized to ``image_size``. ``forward`` returns the class capsules (B, out_caps, out_dim).
     """
 
-    def __init__(self, image_size: int = 32, out_caps: int = 10, out_dim: int = 16, iterations: int = 3):
+    def __init__(self, image_size: int = 28, in_channels: int = 1, out_caps: int = 2, out_dim: int = 16,
+                 iterations: int = 3):
         super().__init__()
         self.image_size = image_size
-        self.conv1 = nn.Conv2d(3, 256, kernel_size=9, stride=1)
+        self.in_channels = in_channels
+        self.conv1 = nn.Conv2d(in_channels, 256, kernel_size=9, stride=1)
         self.primary = nn.Conv2d(256, 32 * 8, kernel_size=9, stride=2)
         grid = ((image_size - 8) - 9) // 2 + 1
         if grid < 1:
             raise ValueError(f"image_size={image_size} is too small for CapsNet (needs >= 25)")
         self.routing = RoutingCapsules(32 * grid * grid, 8, out_caps, out_dim, iterations)
         self.out_dim = out_caps * out_dim
+        self.register_buffer("mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("luma", torch.tensor([0.299, 0.587, 0.114]).view(1, 3, 1, 1), persistent=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def _prepare(self, x: torch.Tensor) -> torch.Tensor:
+        if self.in_channels == 1 and x.shape[1] == 3:
+            x = ((x * self.std + self.mean) * self.luma).sum(dim=1, keepdim=True)
         if x.shape[-1] != self.image_size or x.shape[-2] != self.image_size:
             x = F.interpolate(x, size=(self.image_size, self.image_size), mode="bilinear", align_corners=False)
-        x = F.relu(self.conv1(x))
+        return x
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = F.relu(self.conv1(self._prepare(x)))
         p = self.primary(x)                                        # (B, 32*8, g, g)
         b, _, g, _ = p.shape
         p = p.view(b, 32, 8, g * g).permute(0, 1, 3, 2).reshape(b, 32 * g * g, 8)
-        return self.routing(squash(p)).flatten(1)                  # (B, out_caps * out_dim)
+        return self.routing(squash(p))                             # (B, out_caps, out_dim)
+
+
+def margin_loss(caps: torch.Tensor, labels: torch.Tensor, m_pos=0.9, m_neg=0.1, lam=0.5) -> torch.Tensor:
+    """Sabour et al. margin loss (CB-Fake eq. 8-10): sum over class capsules, mean over the batch."""
+    lengths = caps.norm(dim=-1)                                    # (B, K)
+    t = F.one_hot(labels.long().view(-1), lengths.shape[1]).float()
+    per_class = t * F.relu(m_pos - lengths) ** 2 + lam * (1 - t) * F.relu(lengths - m_neg) ** 2
+    return per_class.sum(dim=1).mean()
 
 
 class _Baseline(nn.Module):
@@ -273,17 +297,18 @@ class TextCNN(_Baseline):
 
 class MDVT(_Baseline):
     """
-    MDVT (Wu et al., MLNLP 2023): BERT-family text features + vision-Transformer image
-    features, combined by concat / avg / max, then a classifier. MDVT-MS (the paper's
-    best) = MacBERT + Swin + max; MacBERT is Chinese-only, so the English run uses
-    bert-base-uncased. No metadata (ablation_mode: text_image).
+    MDVT (Wu et al., MLNLP 2023, Sec. 3): text [CLS] -> r_t = W_tf r_TE (linear); image
+    pooled features -> r_v = ReLU(W_vf r_IE); fusion by concatenate / maximum / add /
+    average; detector = two fully connected layers. MDVT-MS = MacBERT-base + Swin-B +
+    average (Sec. 4.5.1, Table 2; the abstract says maximum). MacBERT is Chinese-only, so
+    the English run uses bert-base-uncased. No metadata (ablation_mode: text_image).
     """
 
-    FUSION_MODES = ("concat", "avg", "max")
+    FUSION_MODES = ("concat", "max", "add", "avg")
 
     def __init__(self, config: dict):
         super().__init__(config)
-        self.fusion = self.bcfg.get("fusion_method", "max")
+        self.fusion = self.bcfg.get("fusion_method", "avg")
         if self.fusion not in self.FUSION_MODES:
             raise ValueError(f"fusion_method must be one of {self.FUSION_MODES}")
         self.text_encoder = TextEncoder(resolve_text_model_name(config), freeze=True)
@@ -291,14 +316,13 @@ class MDVT(_Baseline):
             self.bcfg.get("image_backbone", "swin_base_patch4_window7_224"),
             pretrained=self.bcfg.get("image_pretrained", True),
         )
-        # avg/max need one shared width; both branches are projected to it.
-        dim = self.bcfg.get("fusion_dim", 768)
+        dim = self.bcfg.get("fusion_dim", 768)                      # p in the paper
         self.text_proj = nn.Linear(self.text_encoder.output_dim, dim)
-        self.image_proj = nn.Linear(self.image_encoder.out_dim, dim)
+        self.image_proj = nn.Sequential(nn.Linear(self.image_encoder.out_dim, dim), nn.ReLU())
         fused_dim = dim * 2 if self.fusion == "concat" else dim
         hidden = self.bcfg.get("classifier_hidden", 256)
         self.classifier = nn.Sequential(
-            nn.Linear(fused_dim, hidden), nn.ReLU(), nn.Dropout(self.bcfg.get("dropout", 0.3)), nn.Linear(hidden, 1)
+            nn.Linear(fused_dim, hidden), nn.ReLU(), nn.Dropout(self.bcfg.get("dropout", 0.0)), nn.Linear(hidden, 1)
         )
         self._finish(config)
 
@@ -306,41 +330,59 @@ class MDVT(_Baseline):
         t = self.text_proj(self._text(batch))
         v = self.image_proj(self.image_encoder(batch["pixel_values"]))
         if self.fusion == "concat":
-            fused = torch.cat([t, v], dim=1)
-        elif self.fusion == "avg":
-            fused = (t + v) / 2.0
+            fused = torch.cat([v, t], dim=1)
+        elif self.fusion == "max":
+            fused = torch.maximum(v, t)
+        elif self.fusion == "add":
+            fused = v + t
         else:
-            fused = torch.maximum(t, v)
+            fused = (v + t) / 2.0
         return self._output(self.classifier(fused))
 
 
 class CBFake(_Baseline):
     """
-    CB-Fake (Palani et al., MTAP 2022): BERT text features + CapsNet image features
-    (routing-by-agreement, trained from scratch), concatenated and classified by
-    dense layers. No metadata (ablation_mode: text_image).
+    CB-Fake (Palani et al., MTAP 2022, Sec. 4-5.3):
+    text: BERT-base-uncased [CLS] (768) -> Dropout 0.2 -> FC 768 -> FC 32 = F_textual;
+    image: CapsNet of Table 9 (grayscale 28x28, 1152 primary capsules, 2 class capsules
+    x 16D) -> flattened 32-d F_visual, trained with the margin loss (eq. 8-10);
+    fusion: 50-50 element-wise average of the two 32-d vectors (Sec. 4.4);
+    classifier: hidden layer -> fake/real. No metadata (ablation_mode: text_image).
     """
 
     def __init__(self, config: dict):
         super().__init__(config)
         self.text_encoder = TextEncoder(resolve_text_model_name(config), freeze=True)
+        feat = self.bcfg.get("feature_dim", 32)
+        self.text_proj = nn.Sequential(
+            nn.Dropout(self.bcfg.get("text_dropout", 0.2)),
+            nn.Linear(self.text_encoder.output_dim, 768), nn.ReLU(),
+            nn.Linear(768, feat), nn.ReLU(),
+        )
         # Named image_proj so the optimizer trains it in the fusion group from epoch 1.
         self.image_proj = CapsNet(
-            image_size=self.bcfg.get("caps_image_size", 32),
-            out_caps=self.bcfg.get("caps_out_capsules", 10),
+            image_size=self.bcfg.get("caps_image_size", 28),
+            in_channels=self.bcfg.get("caps_in_channels", 1),
+            out_caps=self.bcfg.get("caps_out_capsules", 2),
             out_dim=self.bcfg.get("caps_out_dim", 16),
             iterations=self.bcfg.get("routing_iterations", 3),
         )
-        fused_dim = self.text_encoder.output_dim + self.image_proj.out_dim
-        hidden = self.bcfg.get("classifier_hidden", 256)
-        self.classifier = nn.Sequential(
-            nn.Linear(fused_dim, hidden), nn.ReLU(), nn.Dropout(self.bcfg.get("dropout", 0.3)), nn.Linear(hidden, 1)
-        )
+        if self.image_proj.out_dim != feat:
+            raise ValueError(f"CapsNet output {self.image_proj.out_dim} must equal feature_dim {feat} for averaging")
+        self.text_weight = self.bcfg.get("text_weight", 0.5)
+        self.margin_weight = self.bcfg.get("margin_loss_weight", 1.0)
+        hidden = self.bcfg.get("classifier_hidden", 32)
+        self.classifier = nn.Sequential(nn.Linear(feat, hidden), nn.ReLU(), nn.Linear(hidden, 1))
         self._finish(config)
 
     def forward(self, batch: dict) -> dict:
-        fused = torch.cat([self._text(batch), self.image_proj(batch["pixel_values"])], dim=1)
-        return self._output(self.classifier(fused))
+        caps = self.image_proj(batch["pixel_values"])                   # (B, 2, 16)
+        t = self.text_proj(self._text(batch))
+        fused = self.text_weight * t + (1.0 - self.text_weight) * caps.flatten(1)
+        out = self._output(self.classifier(fused))
+        if self.margin_weight > 0 and "label" in batch:
+            out["model_loss"] = self.margin_weight * margin_loss(caps, batch["label"])
+        return out
 
 
 def _mlp(dims, act, dropout: float = 0.0) -> nn.Sequential:
