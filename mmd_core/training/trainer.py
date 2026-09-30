@@ -5,6 +5,8 @@ import argparse
 import json
 import logging
 import math
+import random
+import time
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +20,7 @@ from mmd_core.losses.combined_loss import CombinedLoss
 from mmd_core.training.early_stopping import EarlyStopping
 from mmd_core.training.optim import build_optimizer_phase1
 from mmd_core.training.scheduler import get_scheduler
-from mmd_core.utils.checkpoint import load_checkpoint, save_checkpoint
+from mmd_core.utils.checkpoint import load_checkpoint, save_checkpoint, save_weights
 from mmd_core.utils.logger import get_logger
 from mmd_core.utils.seed import set_seed
 
@@ -44,6 +46,7 @@ class Trainer:
         device: torch.device,
         experiment_name: str = "default",
         logger_obj=None,
+        run_dir=None,
     ):
         """
         Initialize trainer.
@@ -57,6 +60,9 @@ class Trainer:
             device: Device to run on (cpu or cuda).
             experiment_name: Experiment name for checkpoint directories (default: "default").
             logger_obj: Logger instance (optional).
+            run_dir: ``mmd_core.tracking.RunDir``. Checkpoints (best.pt, last.pt) and
+                history.csv go there; without it checkpoints go to
+                ``paths.checkpoint_dir/<experiment_name>/checkpoints`` and no history is kept.
         """
         self.model = model.to(device)
         self.train_loader = train_loader
@@ -67,6 +73,15 @@ class Trainer:
         self.device = device
         self.experiment_name = experiment_name
         self.logger = logger_obj or logger
+        self.run = run_dir
+        self.checkpoint_dir = (
+            run_dir.checkpoints if run_dir is not None
+            else Path(config["paths"]["checkpoint_dir"]) / experiment_name / "checkpoints"
+        )
+        self.save_last = config["training"].get("save_last_checkpoint", True)
+        self.start_epoch = 0
+        # Filled by evaluate(): sample ids, labels and probabilities of the last call.
+        self.last_predictions = None
 
         # === NEW: PROMPT 4 â€” Detect model modalities and adapt modality dropout ===
         self._detect_modalities()
@@ -502,7 +517,11 @@ class Trainer:
         total_aux_meta_loss = 0.0
         total_cosine_sim = 0.0
         total_temperature = 0.0
+        total_model_loss = 0.0
         num_batches = 0
+        # Logits seen during the epoch (dropout on, weights changing): the usual
+        # running estimate of train AUC/F1, cheap because no extra pass is made.
+        epoch_logits, epoch_labels = [], []
         contrastive_active = getattr(self.criterion, "_has_contrastive", False)
         n_dropped_total = 0
         n_samples_total = 0
@@ -613,6 +632,10 @@ class Trainer:
             total_aux_meta_loss += loss_dict.get("aux_meta", torch.tensor(0.0)).item()
             if contrastive_active and output_is_multimodal and loss_dict.get("temperature") is not None:
                 total_temperature += loss_dict.get("temperature", torch.tensor(0.0)).item()
+            if loss_dict.get("model_loss") is not None:
+                total_model_loss += loss_dict["model_loss"].item()
+            epoch_logits.append(output["logits"].detach().float().view(-1).cpu())
+            epoch_labels.append(batch["label"].detach().float().view(-1).cpu())
             num_batches += 1
 
             if (batch_idx + 1) % max(1, len(self.train_loader) // 5) == 0:
@@ -691,15 +714,23 @@ class Trainer:
                 f"(cls={mean_cls_loss:.6f})"
         )
 
-        return {
+        train_metrics = {
             "loss": mean_loss,
             "cls_loss": mean_cls_loss,
             "con_loss": mean_con_loss,
             "aux_text": mean_aux_text_loss,
             "aux_image": mean_aux_image_loss,
             "aux_meta": mean_aux_meta_loss,
+            "model_loss": total_model_loss / num_batches if num_batches > 0 else 0.0,
             "temperature": mean_temperature,
         }
+        labels_np = torch.cat(epoch_labels).numpy()
+        proba_np = torch.sigmoid(torch.cat(epoch_logits)).numpy()
+        if len(np.unique(labels_np)) == 2:
+            at_05 = compute_all_metrics(labels_np, proba_np, threshold=0.5)
+            train_metrics.update(auc_roc=at_05["auc_roc"], f1_macro_at_05=at_05["f1_macro"],
+                                 accuracy_at_05=at_05["accuracy"])
+        return train_metrics
 
     def evaluate(self, loader: DataLoader, split: str = "val") -> dict[str, float]:
         """
@@ -715,6 +746,8 @@ class Trainer:
         self.model.eval()
         all_logits = []
         all_labels = []
+        all_ids = []
+        total_loss, n_seen = 0.0, 0
 
         with torch.no_grad():
             for batch in loader:
@@ -724,9 +757,26 @@ class Trainer:
                 outputs = self.model(batch)
                 logits = outputs["logits"].squeeze(-1)  # (B, 1) -> (B,)
                 labels = batch["label"]
+                # Same objective as training (sample-weighted mean over the split).
+                loss = self.criterion(
+                    logits=outputs["logits"],
+                    labels=labels,
+                    text_emb=outputs.get("t_proj"),
+                    image_emb=outputs.get("i_proj"),
+                    valid_mask=(
+                        outputs.get("image_valid")
+                        if outputs.get("image_valid") is not None
+                        else batch.get("valid_mask")
+                    ),
+                    is_multimodal=outputs.get("is_multimodal", False),
+                    output_dict=outputs,
+                )["loss"]
+                total_loss += loss.item() * labels.shape[0]
+                n_seen += labels.shape[0]
 
-                all_logits.append(logits.cpu().numpy())
-                all_labels.append(labels.cpu().numpy())
+                all_logits.append(logits.float().cpu().numpy().reshape(-1))
+                all_labels.append(labels.cpu().numpy().reshape(-1))
+                all_ids.extend(batch.get("sample_id") or [None] * labels.shape[0])
 
         # Concatenate all batches
         logits_np = np.concatenate(all_logits, axis=0)
@@ -773,7 +823,9 @@ class Trainer:
         metrics.update(per_class_metrics)
         metrics["pos_rate"] = float((proba_np >= best_threshold).mean())
         metrics["pos_rate_at_05"] = float((proba_np >= 0.5).mean())
+        metrics["loss"] = total_loss / max(n_seen, 1)
         metrics.update(proba_stats)
+        self.last_predictions = {"split": split, "sample_id": all_ids, "label": labels_np, "proba": proba_np}
 
         self.logger.info(
             f"[{split.upper()}] Accuracy: {metrics['accuracy']:.4f} | "
@@ -873,13 +925,16 @@ class Trainer:
         """
         num_epochs = self.config["training"]["max_epochs"]
         freeze_epochs = self.config["training"]["freeze_encoder_epochs"]
-        
-        # Create experiment-specific checkpoint directory
-        base_checkpoint_dir = Path(self.config["paths"]["checkpoint_dir"])
-        checkpoint_dir = base_checkpoint_dir / self.experiment_name / "checkpoints"
-        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        early_stop_metric_key = self.config["training"].get("early_stopping_metric", "f1_macro")
+        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        best_path = self.checkpoint_dir / "best.pt"
+        if self.start_epoch >= num_epochs or self.early_stopping.should_stop:
+            self.logger.info("Resumed run had already finished training; skipping to evaluation")
 
-        for epoch in range(num_epochs):
+        for epoch in range(self.start_epoch, num_epochs):
+            if self.early_stopping.should_stop:
+                break
+            epoch_start = time.time()
             # === Phase 2 Transition ===
             if epoch == freeze_epochs and not self.phase_2_started:
                 self._transition_to_phase2()
@@ -909,39 +964,28 @@ class Trainer:
             self._log_attention_diagnostics(epoch)
 
             # --- Early Stopping Check ---
-            early_stop_metric_key = self.config["training"].get("early_stopping_metric", "f1_macro")
             current_metric = val_metrics[early_stop_metric_key]
             should_stop = self.early_stopping(current_metric, epoch)
 
-            # --- Save Checkpoint (Every Epoch) ---
-            ckpt_path = checkpoint_dir / f"epoch_{epoch+1:03d}_{early_stop_metric_key}_{current_metric:.4f}.pt"
-            save_checkpoint(
-                self.model,
-                self.optimizer,
-                self.scheduler,
-                epoch,
-                current_metric,
-                ckpt_path,
-            )
-            self.logger.info(f"Checkpoint saved: {ckpt_path}")
-
-            # --- Update Best Checkpoint Pointer ---
-            if current_metric > self.best_metric:
+            # --- Best checkpoint: weights only, overwritten on improvement ---
+            is_best = current_metric > self.best_metric
+            if is_best:
                 self.best_metric = current_metric
-                self.best_checkpoint_path = ckpt_path
+                self.best_checkpoint_path = best_path
                 self.best_epoch = epoch
+                save_weights(self.model, epoch, current_metric, best_path)
                 self.logger.info(
-                    f"New best {early_stop_metric_key}: "
-                    f"{self.best_metric:.4f} at {self.best_checkpoint_path}"
+                    f"New best {early_stop_metric_key}: {self.best_metric:.4f} "
+                    f"(epoch {epoch+1}) -> {best_path}"
                 )
 
-            # --- Log Metrics ---
-            log_metrics_to_file(
-                {"train_loss": train_metrics["loss"], **val_metrics},
-                epoch=epoch,
-                split="val",
-                log_dir=str(self.config["paths"]["log_dir"]),
-            )
+            # --- History row ---
+            self._append_history(epoch, epoch >= freeze_epochs, train_metrics, val_metrics, is_best,
+                                 time.time() - epoch_start)
+
+            # --- Last checkpoint: full training state, for resuming ---
+            if self.save_last:
+                self._save_training_state(epoch)
 
             # --- Early Stopping ---
             if should_stop:
@@ -960,20 +1004,96 @@ class Trainer:
             )
 
         load_checkpoint(self.best_checkpoint_path, self.model)
-        self.logger.info(f"Loaded best checkpoint: {self.best_checkpoint_path}")
         self.logger.info(
-            f"Best val {self.config['training'].get('early_stopping_metric', 'f1_macro')}: "
-            f"{self.best_metric:.4f} at epoch {self.early_stopping.best_epoch + 1}"
-        )
-
-        self.logger.info("=" * 70)
-        self.logger.info(f"Best checkpoint: {self.best_checkpoint_path}")
-        self.logger.info(
-            f"Best val {self.config['training'].get('early_stopping_metric', 'f1_macro')}: "
-            f"{self.best_metric:.4f}"
+            f"Loaded best checkpoint {self.best_checkpoint_path} "
+            f"(val {early_stop_metric_key}={self.best_metric:.4f}, epoch {self.best_epoch + 1})"
         )
         self.logger.info("Training complete!")
         self.logger.info("=" * 70)
+
+    # ------------------------------------------------------------------
+    # History and resumable state
+    # ------------------------------------------------------------------
+    def _append_history(self, epoch, phase2, train_metrics, val_metrics, is_best, seconds) -> None:
+        if self.run is None:
+            return
+        row = {"epoch": epoch + 1, "phase": 2 if phase2 else 1, "is_best": bool(is_best),
+               "seconds": round(seconds, 1)}
+        for pg in self.optimizer.param_groups:
+            if pg["params"]:
+                row[f"lr_{pg.get('name', 'group')}"] = pg["lr"]
+        # Loss components only when they are part of the objective (no all-zero columns).
+        keys = ["loss", "cls_loss"]
+        if getattr(self.criterion, "_has_contrastive", False):
+            keys += ["con_loss", "temperature"]
+        if getattr(self.loss_fn, "aux_lambda", 0.0) > 0:
+            keys += ["aux_text", "aux_image", "aux_meta"]
+        if train_metrics.get("model_loss"):
+            keys.append("model_loss")
+        for k in keys + ["auc_roc", "f1_macro_at_05", "accuracy_at_05"]:
+            if k in train_metrics:
+                row[f"train_{k}"] = train_metrics[k]
+        for k in ("loss", "auc_roc", "auc_pr", "f1_macro", "f1_binary", "accuracy", "precision", "recall",
+                  "best_threshold", "f1_macro_at_05", "accuracy_at_05", "pos_rate"):
+            if k in val_metrics:
+                row[f"val_{k}"] = val_metrics[k]
+        self.run.append_history(row)
+
+    def _save_training_state(self, epoch: int) -> None:
+        """Everything needed to continue after an interruption (overwritten every epoch)."""
+        state = {
+            "epoch": epoch,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "scheduler_state_dict": self.scheduler.state_dict(),
+            "scaler_state_dict": self.scaler.state_dict() if self.scaler is not None else None,
+            "early_stopping": dict(vars(self.early_stopping)),
+            "best_metric": self.best_metric,
+            "best_epoch": self.best_epoch,
+            "has_best": self.best_checkpoint_path is not None,
+            "phase_2_started": self.phase_2_started,
+            "global_step": self.global_step,
+            "phase2_start_step": self.phase2_start_step,
+            "phase2_warmup_steps": self.phase2_warmup_steps,
+            "rng": {
+                "python": random.getstate(),
+                "numpy": np.random.get_state(),
+                "torch": torch.get_rng_state(),
+                "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            },
+        }
+        path = self.checkpoint_dir / "last.pt"
+        tmp = path.with_suffix(".tmp")
+        torch.save(state, tmp)
+        tmp.replace(path)  # never leave a half-written last.pt
+
+    def resume_from(self, path: str | Path) -> None:
+        """Restore a state written by ``_save_training_state``; training continues at the next epoch."""
+        state = torch.load(path, map_location=self.device, weights_only=False)
+        self.model.load_state_dict(state["model_state_dict"])
+        if state["phase_2_started"]:
+            # Recreate the Phase 2 parameter groups before loading the optimizer state.
+            self._transition_to_phase2()
+            self.phase_2_started = True
+        self.optimizer.load_state_dict(state["optimizer_state_dict"])
+        self.scheduler.load_state_dict(state["scheduler_state_dict"])
+        if self.scaler is not None and state.get("scaler_state_dict"):
+            self.scaler.load_state_dict(state["scaler_state_dict"])
+        vars(self.early_stopping).update(state["early_stopping"])
+        self.best_metric = state["best_metric"]
+        self.best_epoch = state["best_epoch"]
+        self.best_checkpoint_path = (self.checkpoint_dir / "best.pt") if state["has_best"] else None
+        self.global_step = state["global_step"]
+        self.phase2_start_step = state["phase2_start_step"]
+        self.phase2_warmup_steps = state["phase2_warmup_steps"]
+        rng = state["rng"]
+        random.setstate(rng["python"])
+        np.random.set_state(rng["numpy"])
+        torch.set_rng_state(rng["torch"].cpu())
+        if rng["cuda"] is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(rng["cuda"])
+        self.start_epoch = state["epoch"] + 1
+        self.logger.info(f"Resumed from {path}: continuing at epoch {self.start_epoch + 1}")
 
     def _move_batch_to_device(self, batch: dict) -> dict:
         """

@@ -3,15 +3,15 @@
 They use the same split, the same leakage gate and the same evaluation as the
 neural runs: hyperparameter C is chosen on val by ``early_stopping_metric``,
 the decision threshold is tuned on val for F1-macro, and test metrics come
-from ``mmd_core.evaluation.metrics.compute_all_metrics``. The result dict has
-the shape of ``mmd_core.pipeline.run_experiment`` so compare.py reads both.
+from ``mmd_core.evaluation.metrics.compute_all_metrics``. The run folder and the
+result dict have the shape ``mmd_core.pipeline.run_experiment`` produces (no
+history or checkpoints; hyperparameter_search.csv instead).
 
 The SVM has no probabilities; sigmoid(decision_function) is used as the score.
 It is monotonic in the margin, so AUC is unchanged and the threshold sweep
 (0.05-0.95) covers margins in [-2.9, 2.9].
 """
 
-import json
 import logging
 from pathlib import Path
 
@@ -22,6 +22,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.svm import LinearSVC
 
 from mmd_core.evaluation.metrics import compute_all_metrics, find_best_threshold
+from mmd_core.pipeline import runs_root
+from mmd_core.tracking import RunDir
 from projects.gossipcop.adapter.leakage import assert_mode_allowed, load_report
 
 logger = logging.getLogger(__name__)
@@ -48,10 +50,26 @@ def _scores(clf, X) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-clf.decision_function(X)))
 
 
-def run_classical(config: dict, experiment_name: str, dry_run: bool = False) -> dict:
+def run_classical(config: dict, experiment_name: str, dry_run: bool = False, data_files=()) -> dict:
+    """Fit, tune and evaluate; writes a run folder like mmd_core.pipeline.run_experiment."""
     arch = config["model"]["architecture"]
     if arch not in CLASSICAL:
         raise ValueError(f"'{arch}' is not a classical baseline {CLASSICAL}")
+    seed = int(config["data"].get("random_seed", 42))
+    run = RunDir.create(runs_root(config), experiment_name, seed, dry_run=dry_run)
+    run.start(config, device="cpu", data_files=data_files)
+    try:
+        result = _fit_and_evaluate(config, experiment_name, dry_run, run)
+    except BaseException as e:
+        run.finish(None, "interrupted" if isinstance(e, KeyboardInterrupt) else "failed",
+                   note=f"{type(e).__name__}: {e}")
+        raise
+    run.finish(result, "success")
+    return result
+
+
+def _fit_and_evaluate(config: dict, experiment_name: str, dry_run: bool, run: RunDir) -> dict:
+    arch = config["model"]["architecture"]
     bcfg = config["model"].get("baseline", {})
     seed = config["data"].get("random_seed", 42)
     processed = Path(config["paths"]["processed_dir"])
@@ -89,12 +107,18 @@ def run_classical(config: dict, experiment_name: str, dry_run: bool = False) -> 
     for m in (val_metrics, test_metrics):
         m["best_threshold"] = threshold
 
+    run.write_predictions("val", parts["val"]["id"], y["val"], p_val)
+    run.write_predictions("test", parts["test"]["id"], y["test"], p_test)
+    pd.DataFrame(search).to_csv(run.path / "hyperparameter_search.csv", index=False)
     result = {
         "mode": config["ablation_mode"],
         "experiment_name": experiment_name,
+        "seed": run.seed,
         "status": "success",
+        "run_dir": str(run.path),
         "verification": None,
-        "best_val_metrics": {"best_metric": max(r[f"val_{select}"] for r in search), "best_checkpoint": None},
+        "best_val_metrics": {"metric": select, "best_metric": max(r[f"val_{select}"] for r in search),
+                             "best_checkpoint": None},
         "val_metrics": val_metrics,
         "test_metrics": test_metrics,
         "best_epoch": None,
@@ -102,9 +126,6 @@ def run_classical(config: dict, experiment_name: str, dry_run: bool = False) -> 
         "best_C": best_C,
         "n_features": len(vec.vocabulary_),
     }
-    results_dir = Path(config["paths"]["checkpoint_dir"]) / experiment_name / "results"
-    results_dir.mkdir(parents=True, exist_ok=True)
-    (results_dir / "results.json").write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
     logger.info(
         f"{experiment_name}: C={best_C} TEST F1-macro={test_metrics['f1_macro']:.4f} "
         f"AUC-ROC={test_metrics['auc_roc']:.4f} threshold={threshold:.2f}"

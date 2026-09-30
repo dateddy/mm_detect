@@ -3,7 +3,6 @@
 
 ablation_mode: image_only
 experiment_name: ablation_image_only
-output_dir: outputs/ablation_image_only
 
 loss:
   contrastive_lambda: 0.0

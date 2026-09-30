@@ -4,7 +4,6 @@ defaults:
 
 ablation_mode: full_no_modality_dropout
 experiment_name: ablation_no_modality_dropout
-output_dir: outputs/ablation_no_modality_dropout
 
 training:
   modality_dropout: 0.0

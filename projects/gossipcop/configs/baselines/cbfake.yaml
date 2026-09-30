@@ -7,7 +7,6 @@
 
 ablation_mode: text_image
 experiment_name: baseline_cbfake
-output_dir: outputs/baseline_cbfake
 model:
   architecture: CBFake
   text_model_name: bert-base-uncased

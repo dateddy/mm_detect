@@ -44,6 +44,15 @@ def save_checkpoint(
     torch.save(checkpoint, path)
 
 
+def save_weights(model: nn.Module, epoch: int, metric: float, path: str | Path) -> None:
+    """Save model weights only (no optimizer state): what evaluation and inference need."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    torch.save({"epoch": epoch, "metric": metric, "model_state_dict": model.state_dict()}, tmp)
+    tmp.replace(path)
+
+
 def load_checkpoint(
     path: str,
     model: nn.Module,

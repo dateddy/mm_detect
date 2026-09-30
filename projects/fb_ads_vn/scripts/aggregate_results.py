@@ -2,12 +2,15 @@
 """
 Aggregate ablation results into paper-ready tables.
 
+Reads runs/index.csv (latest successful run per ablation) and each run's
+metrics.json; writes runs/ablation_table.{md,tex,csv} and ablation_results.json.
+
 Usage:
     # Aggregate all completed ablations
-    python scripts/aggregate_results.py
-    
-    # Specify custom results directory
-    python scripts/aggregate_results.py --results-dir outputs/
+    python projects/fb_ads_vn/scripts/aggregate_results.py
+
+    # Include runs marked "legacy" (migrated pre-fix runs) when no newer run exists
+    python projects/fb_ads_vn/scripts/aggregate_results.py --include-legacy
     
     # Output formats
     python scripts/aggregate_results.py --format markdown
@@ -23,7 +26,10 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from mmd_core.tracking import latest_runs, load_metrics
 
 
 # Mapping ablation_mode -> human-readable name + interpretation hint
@@ -61,22 +67,21 @@ DISPLAY_ORDER = [
 ]
 
 
-def find_results_files(results_root: Path) -> Dict[str, Dict]:
-    """Find all results.json files in output directories."""
+def find_results_files(runs_root: Path, include_legacy: bool = False) -> Dict[str, Dict]:
+    """Latest run per ablation (experiment name) from runs/index.csv -> its metrics.json."""
     results = {}
-    
-    # Walk through outputs/* directories looking for results.json
-    for results_file in results_root.rglob("results.json"):
-        try:
-            with open(results_file) as f:
-                data = json.load(f)
-            mode = data.get("mode")
-            if mode:
-                results[mode] = data
-                print(f"  Found: {mode} at {results_file}")
-        except Exception as e:
-            print(f"  Skipping {results_file}: {e}")
-    
+    runs = latest_runs(runs_root, status=None)
+    for _, row in runs.iterrows():
+        mode = row["experiment"]
+        if row["status"] == "success" or (include_legacy and row["status"] == "legacy"):
+            data = load_metrics(runs_root, row)
+            data["status"] = "success"
+            if row["status"] == "legacy":
+                print(f"  [LEGACY] {mode}: {row.get('note')}")
+        else:
+            data = {"mode": mode, "status": row["status"]}
+        results[mode] = data
+        print(f"  Found: {mode} ({row['status']}) at {row.get('path')}")
     return results
 
 
@@ -297,16 +302,18 @@ def main():
     parser = argparse.ArgumentParser(
         description="Aggregate ablation results into paper-ready tables"
     )
-    parser.add_argument("--results-dir", default="outputs",
-                        help="Root directory containing per-ablation output dirs")
+    parser.add_argument("--runs-dir", default=str(PROJECT_ROOT / "runs"),
+                        help="Run folder with index.csv (paths.runs_dir)")
+    parser.add_argument("--include-legacy", action="store_true",
+                        help="Use migrated pre-fix runs when no newer run exists")
     parser.add_argument("--format", choices=["markdown", "latex", "csv", "all"],
                         default="all")
-    parser.add_argument("--output-dir", default="outputs/ablation_results",
+    parser.add_argument("--output-dir", default=str(PROJECT_ROOT / "runs"),
                         help="Where to save aggregated tables")
     args = parser.parse_args()
     
-    print(f"Searching for results in: {args.results_dir}")
-    results = find_results_files(Path(args.results_dir))
+    print(f"Reading run index: {Path(args.runs_dir) / 'index.csv'}")
+    results = find_results_files(Path(args.runs_dir), args.include_legacy)
     print(f"Found {len(results)} ablation results\n")
     
     if not results:

@@ -6,7 +6,6 @@
 
 ablation_mode: text_image
 experiment_name: baseline_spotfake
-output_dir: outputs/baseline_spotfake
 model:
   architecture: SpotFake
   text_model_name: bert-base-uncased

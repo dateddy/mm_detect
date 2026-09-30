@@ -3,4 +3,3 @@
 
 ablation_mode: full_no_attention
 experiment_name: ablation_no_attention
-output_dir: outputs/ablation_no_attention

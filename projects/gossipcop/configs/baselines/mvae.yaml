@@ -6,7 +6,6 @@
 
 ablation_mode: text_image
 experiment_name: baseline_mvae
-output_dir: outputs/baseline_mvae
 model:
   architecture: MVAE
   text_model_name: bert-base-uncased

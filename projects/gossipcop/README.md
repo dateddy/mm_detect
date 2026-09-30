@@ -26,13 +26,17 @@ python projects/gossipcop/scripts/train.py --config configs/ablation/text_metada
 # 3. Whole suite: main model, 12 ablations, 9 baselines x seeds (image modes are recorded as "blocked")
 python projects/gossipcop/scripts/run_experiments.py --all --seeds 42 43 44
 
-# 4. Table: mean ± std over seeds -> outputs/results/comparison.{csv,md,tex}
+# 4. Table: mean ± std over seeds -> runs/comparison.{csv,md,tex}
 python projects/gossipcop/scripts/compare.py
 ```
 
+Every run writes `runs/<experiment>/s<seed>_<timestamp>/` (config, meta,
+history.csv, predictions, metrics.json, curves.png, train.log, checkpoints) and a
+row in `runs/index.csv`; see `mmd_core/tracking.py`. An interrupted run continues
+with `train.py --config ... --resume runs/<experiment>/<run>`.
+
 `--dry-run --device cpu` on `train.py` / `run_experiments.py` checks the whole
-pipeline in minutes; dry runs write under `outputs/dry_run/` and
-`experiments/dry_run/`.
+pipeline in minutes; dry runs write under `runs/_dry_run/` and are not indexed.
 
 ## What prepare_data.py does
 

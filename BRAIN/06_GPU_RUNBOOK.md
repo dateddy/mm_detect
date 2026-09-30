@@ -29,21 +29,21 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/test_pipeline.py -q
 python projects/fb_ads_vn/scripts/run_ablations.py --modes metadata_only full --smoke-test
 ```
 
-⚠️ Lệnh smoke ở trên ghi vào `projects/fb_ads_vn/outputs/<mode>/results.json`. Trên VM mới thì không sao, nhưng **đừng** chạy lệnh này trên máy có kết quả thật cần giữ.
+Lệnh smoke ghi vào `runs/_dry_run/` và không vào `runs/index.csv`, nên chạy ở đâu cũng an toàn.
 
 ---
 
 ## 1. FB Ads — chạy lại toàn bộ ablation
 
-**Lý do:** ablation cũ (`outputs/ablation_results/all_ablations.json`, 2026-05-25) không được seed, dùng ngưỡng test lấy từ epoch cuối, `aux_lambda = 0.1` (config hiện tại là 0,0), và `text_metadata` chưa từng chạy được. Chi tiết: `BRAIN/05_REFACTOR_PHASE_A_AUDIT.md` §3.1.
+**Lý do:** ablation cũ (nay là `runs/<mode>/legacy_20260524/`, trạng thái `legacy` trong `runs/index.csv`) không được seed, dùng ngưỡng test lấy từ epoch cuối, `aux_lambda = 0.1` (config hiện tại là 0,0), và `text_metadata` chưa từng chạy được. Chi tiết: `BRAIN/05_REFACTOR_PHASE_A_AUDIT.md` §3.1.
 
 ```bash
 python projects/fb_ads_vn/scripts/run_ablations.py --all --continue-on-error
-(cd projects/fb_ads_vn && python scripts/aggregate_results.py --format all)   # bảng tổng hợp; đường dẫn tính theo CWD
+python projects/fb_ads_vn/scripts/aggregate_results.py --format all           # -> runs/ablation_table.*
 ```
 
-- Output: `projects/fb_ads_vn/outputs/ablation_results/all_ablations.json` và `experiments/<mode>/results/`
-- Trước khi chạy, backup `projects/fb_ads_vn/outputs/ablation_results/` cũ để so sánh.
+- Output: mỗi mode một thư mục `projects/fb_ads_vn/runs/<mode>/s42_<timestamp>/` và một dòng trong `runs/index.csv`. Run legacy vẫn nằm cạnh đó để so sánh.
+- **Nếu VM bị ngắt giữa chừng:** `python projects/fb_ads_vn/scripts/train.py --config <config của mode> --resume runs/<mode>/<run>` chạy tiếp từ epoch kế tiếp (đọc `checkpoints/last.pt`). Các mode còn lại: chạy lại lệnh trên với `--skip-existing`.
 
 ---
 
@@ -64,8 +64,8 @@ python projects/gossipcop/scripts/compare.py
 
 - Thực tế chỉ 7 thí nghiệm × 3 seed được chạy: `text_only`, `metadata_only`, `text_metadata`, `baseline_text_only`, `baseline_tfidf_lr`, `baseline_tfidf_svm`, `baseline_text_cnn`. 15 thí nghiệm còn lại (mọi mode có ảnh, gồm 5 baseline MDVT / CB-Fake / SpotFake / EANN / MVAE) được ghi `blocked`.
 - TF-IDF+LR, TF-IDF+SVM và Text-CNN **đã chạy xong trên CPU local** (2026-09-30); thêm `--skip-existing` để không chạy lại.
-- `all_runs.json` giờ được **gộp** theo tên run, nên chạy từng phần không làm mất kết quả cũ.
-- Output: `projects/gossipcop/outputs/results/{all_runs.json,comparison.csv,comparison.md,comparison.tex}`
+- Mỗi run nằm trong `projects/gossipcop/runs/<experiment>/s<seed>_<timestamp>/` và có một dòng trong `runs/index.csv`. `--skip-existing` bỏ qua các cặp (experiment, seed) đã có run thành công.
+- Bảng tổng hợp: `projects/gossipcop/runs/comparison.{csv,md,tex}`
 
 ### 2b. Khi có bộ multimodal (SpotFake+)
 
@@ -81,5 +81,5 @@ Dữ liệu cần copy lên VM: `projects/gossipcop/data/raw/<source>/` (hoặc 
 
 ## 3. Sau khi chạy xong
 
-- Copy về local: `projects/*/outputs/`, `projects/*/experiments/*/results/`. Checkpoint `.pt` chỉ copy nếu cần.
+- Copy về local: `projects/*/runs/` (bỏ `checkpoints/` nếu không cần: `rsync -a --exclude checkpoints/`). Mỗi run tự chứa config, commit git, history, prediction và metric.
 - Cập nhật bảng kết quả trong README và paper.

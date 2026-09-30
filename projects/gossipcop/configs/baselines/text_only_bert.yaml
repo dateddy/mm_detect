@@ -6,7 +6,6 @@
 
 ablation_mode: text_metadata
 experiment_name: baseline_text_only_bert
-output_dir: outputs/baseline_text_only_bert
 model:
   architecture: TextOnlyBaseline
   text_model_name: bert-base-uncased

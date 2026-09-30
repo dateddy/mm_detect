@@ -4,7 +4,6 @@ defaults:
 
 ablation_mode: full_no_contrastive
 experiment_name: ablation_no_contrastive
-output_dir: outputs/ablation_no_contrastive
 
 loss:
   contrastive_lambda: 0.0

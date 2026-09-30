@@ -3,7 +3,6 @@
 
 ablation_mode: text_metadata
 experiment_name: ablation_text_metadata
-output_dir: outputs/ablation_text_metadata
 
 loss:
   contrastive_lambda: 0.0

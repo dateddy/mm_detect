@@ -12,6 +12,7 @@ test evaluation, result files) lives here so all projects train identically.
 """
 
 import json
+import logging
 import math
 from datetime import datetime
 from pathlib import Path
@@ -256,6 +257,14 @@ def verify_model_construction(config: dict, model: torch.nn.Module) -> dict:
 # End-to-end run
 # ============================================================================
 
+def runs_root(config: dict) -> Path:
+    """``paths.runs_dir``; falls back to ``<checkpoint_dir>/../runs``."""
+    paths = config.get("paths", {})
+    if paths.get("runs_dir"):
+        return Path(paths["runs_dir"])
+    return Path(paths.get("checkpoint_dir", "experiments")).parent / "runs"
+
+
 def run_experiment(
     config: dict,
     build_datasets: DatasetBuilder,
@@ -265,6 +274,7 @@ def run_experiment(
     resume: Optional[str] = None,
     verify: bool = False,
     model_builder: Optional[ModelBuilder] = None,
+    data_files: tuple = (),
 ) -> dict:
     """
     Train one configuration and evaluate the best checkpoint on the test split.
@@ -272,41 +282,72 @@ def run_experiment(
     The decision threshold is tuned on the validation split *with the best
     checkpoint loaded* and then applied unchanged to the test split.
 
+    Everything the run produces goes to one directory created by
+    ``mmd_core.tracking.RunDir`` (config, meta, history, predictions, metrics,
+    curves, log, checkpoints) and one row is appended to ``runs/index.csv``.
+
     Args:
         config: Fully merged config (see ``load_project_config``).
         build_datasets: Project-specific dataset builder (see module docstring).
-        experiment_name: Output sub-directory name; defaults to a timestamp.
+        experiment_name: Experiment name (e.g. "baseline_text_cnn"); the seed is
+            taken from ``data.random_seed``. Defaults to "exp".
         device: "cpu" or "cuda"; defaults to cuda when available.
-        dry_run: Limit to 2 batches per epoch and 2 epochs to check the pipeline.
-        resume: Optional checkpoint path to initialize the model from.
+        dry_run: Limit to 2 batches per epoch and 2 epochs to check the pipeline;
+            written under ``runs/_dry_run/`` and never indexed.
+        resume: A run directory (or its ``checkpoints/last.pt``) to continue.
         verify: Run ``verify_model_construction`` before training (mmd_core models only).
         model_builder: Builds the model from the config; defaults to
             ``mmd_core.models.build_model``. Projects pass their own for baselines,
             which must expose the Trainer interface (see mmd_core/training/optim.py).
+        data_files: Files fingerprinted (md5) into meta.json, e.g. the processed table.
 
     Returns:
-        Result dict with verification, best validation metric and test metrics.
+        Result dict with verification, best validation metric, test metrics and ``run_dir``.
     """
-    from mmd_core.evaluation.metrics import log_metrics_to_file, print_classification_report
-    from mmd_core.models.full_model import model_summary
-    from mmd_core.utils.checkpoint import load_checkpoint
+    from mmd_core.tracking import RunDir
 
     config.setdefault("ablation_mode", "full")
-    if experiment_name is None:
-        experiment_name = f"exp_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    experiment_name = experiment_name or "exp"
+    seed = int(config["data"].get("random_seed", 42))
 
-    # ---- Output directories -------------------------------------------------
-    experiment_dir = Path(config["paths"].get("checkpoint_dir", "experiments")) / experiment_name
-    log_dir = experiment_dir / "logs"
-    results_dir = experiment_dir / "results"
-    for d in (experiment_dir / "checkpoints", log_dir, results_dir):
-        d.mkdir(parents=True, exist_ok=True)
+    # ---- Run directory ------------------------------------------------------
+    if resume:
+        run = RunDir.open(resume)
+        run.update_meta(status="running", resumed_at=datetime.now().isoformat(timespec="seconds"))
+    else:
+        run = RunDir.create(runs_root(config), experiment_name, seed, dry_run=dry_run)
+        run.start(config, device=device, data_files=data_files)
 
-    set_seed(config["data"].get("random_seed", 42))
-    logger = get_logger(__name__, log_file=log_dir / "training.log")
+    # One plain-text log file per run (the handler is removed afterwards, so the
+    # next run in the same process does not write into this file).
+    logger = get_logger(__name__)
+    file_handler = logging.FileHandler(run.log_file, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s %(message)s"))
+    logger.addHandler(file_handler)
+
+    set_seed(seed)
     logger.info("=" * 80)
-    logger.info(f"EXPERIMENT: {experiment_name} | ablation_mode={config['ablation_mode']}")
+    logger.info(f"EXPERIMENT: {experiment_name} | seed={seed} | ablation_mode={config['ablation_mode']}")
+    logger.info(f"Run directory: {run.path}")
     logger.info("=" * 80)
+    try:
+        result = _train_and_evaluate(config, build_datasets, run, experiment_name, device, dry_run,
+                                     resume, verify, model_builder, logger)
+        run.finish(result, "success")
+        return result
+    except BaseException as e:  # includes KeyboardInterrupt: the run is marked, last.pt stays
+        status = "interrupted" if isinstance(e, KeyboardInterrupt) else "failed"
+        run.finish(None, status, note=f"{type(e).__name__}: {e}")
+        raise
+    finally:
+        logger.removeHandler(file_handler)
+        file_handler.close()
+
+
+def _train_and_evaluate(config, build_datasets, run, experiment_name, device, dry_run, resume, verify,
+                        model_builder, logger) -> dict:
+    from mmd_core.models.full_model import model_summary
+    from mmd_core.utils.checkpoint import load_checkpoint
 
     torch_device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     logger.info(f"Device: {torch_device}")
@@ -345,8 +386,9 @@ def run_experiment(
         f"DataLoader sizes: train={len(train_loader)}, val={len(val_loader)}, test={len(test_loader)}"
     )
 
-    with open(experiment_dir / "config.json", "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2)
+    if not resume:  # final config: train pos rate and dry-run limits are filled in by now
+        run.write_config(config)
+        run.update_meta(device=str(torch_device))
 
     # ---- Model + loss -------------------------------------------------------
     model = (model_builder or build_model)(config)
@@ -358,11 +400,11 @@ def run_experiment(
         logger.warning(f"Could not generate model summary: {e}")
 
     loss_fn = build_loss(config, pos_weight)
-
-    if resume:
-        logger.info(f"Resuming from checkpoint: {resume}")
-        state_dict, _ = load_checkpoint(resume)
-        model.load_state_dict(state_dict)
+    run.update_meta(
+        n_train=len(train_ds), n_val=len(val_ds), n_test=len(test_ds), pos_weight=pos_weight,
+        total_params=sum(p.numel() for p in model.parameters()),
+        trainable_params_at_start=sum(p.numel() for p in model.parameters() if p.requires_grad),
+    )
 
     # ---- Train --------------------------------------------------------------
     trainer = Trainer(
@@ -374,7 +416,12 @@ def run_experiment(
         device=torch_device,
         experiment_name=experiment_name,
         logger_obj=logger,
+        run_dir=run,
     )
+    if resume:
+        if not run.last_ckpt.exists():
+            raise FileNotFoundError(f"No {run.last_ckpt} to resume from")
+        trainer.resume_from(run.last_ckpt)
     trainer.train()
 
     if trainer.best_checkpoint_path is None:
@@ -386,39 +433,35 @@ def run_experiment(
     # ---- Evaluate best checkpoint ------------------------------------------
     load_checkpoint(trainer.best_checkpoint_path, trainer.model)
     val_metrics = trainer.evaluate(val_loader, split="val")  # sets the tuned threshold
+    run.write_predictions("val", **{k: trainer.last_predictions[k] for k in ("sample_id", "label", "proba")})
     test_metrics = trainer.evaluate(test_loader, split="test")
+    run.write_predictions("test", **{k: trainer.last_predictions[k] for k in ("sample_id", "label", "proba")})
     test_metrics["threshold"] = test_metrics["best_threshold"]
 
-    with open(results_dir / "test_metrics.json", "w", encoding="utf-8") as f:
-        json.dump(test_metrics, f, indent=2)
     try:
-        log_metrics_to_file(test_metrics, epoch=-1, split="test", log_dir=results_dir)
-    except Exception as e:
-        logger.warning(f"Could not log metrics to file: {e}")
-
-    try:
-        trainer.analyze_sample_gates(val_loader, save_path=results_dir / "sample_gate_analysis.npz")
+        trainer.analyze_sample_gates(val_loader, save_path=run.path / "analysis" / "sample_gates_val.npz")
     except Exception as e:
         logger.warning(f"Could not run sample gate analysis: {e}")
 
     result = {
         "mode": config["ablation_mode"],
         "experiment_name": experiment_name,
+        "seed": run.seed,
         "status": "success",
+        "run_dir": str(run.path),
         "verification": verification,
         "best_val_metrics": {
+            "metric": config["training"].get("early_stopping_metric", "f1_macro"),
             "best_metric": trainer.best_metric,
             "best_checkpoint": str(trainer.best_checkpoint_path),
         },
         "val_metrics": val_metrics,
         "test_metrics": test_metrics,
-        "best_epoch": trainer.best_epoch,
+        "best_epoch": trainer.best_epoch + 1,  # 1-based, as in history.csv
     }
-    with open(results_dir / "results.json", "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2, default=str)
 
     logger.info(
         f"TEST | F1-macro={test_metrics['f1_macro']:.4f} | AUC-ROC={test_metrics['auc_roc']:.4f} "
-        f"| threshold={test_metrics['threshold']:.3f} | results -> {results_dir}"
+        f"| threshold={test_metrics['threshold']:.3f} | run -> {run.path}"
     )
     return result

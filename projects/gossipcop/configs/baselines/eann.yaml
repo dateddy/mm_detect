@@ -6,7 +6,6 @@
 
 ablation_mode: text_image
 experiment_name: baseline_eann
-output_dir: outputs/baseline_eann
 model:
   architecture: EANN
   text_model_name: bert-base-uncased

@@ -19,6 +19,7 @@ paths:
   output_dir: outputs/
   log_dir: outputs/logs/
   checkpoint_dir: experiments/
+  runs_dir: runs/                         # one folder per run + index.csv (mmd_core/tracking.py)
 
 # ========================================
 # Data
@@ -84,6 +85,7 @@ metadata_features:
 # Training
 # ========================================
 training:
+  save_last_checkpoint: true            # runs/<exp>/<run>/checkpoints/last.pt (full state) for --resume
   batch_size: 32
   max_epochs: 30
   patience: 8

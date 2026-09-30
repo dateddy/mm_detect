@@ -6,7 +6,6 @@
 
 ablation_mode: text_only
 experiment_name: baseline_text_cnn
-output_dir: outputs/baseline_text_cnn
 model:
   architecture: TextCNN
   text_model_name: bert-base-uncased

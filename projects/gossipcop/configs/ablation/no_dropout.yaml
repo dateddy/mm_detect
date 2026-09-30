@@ -3,7 +3,6 @@
 
 ablation_mode: full_no_dropout
 experiment_name: ablation_no_dropout
-output_dir: outputs/ablation_no_dropout
 model:
   projection_dropout: 0.0
   attention_dropout: 0.0

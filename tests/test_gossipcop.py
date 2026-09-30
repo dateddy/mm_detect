@@ -419,11 +419,20 @@ def test_classical_baselines_learn_and_tune_on_val(tmp_path, arch):
     assert result["test_metrics"]["auc_roc"] > 0.99
     assert result["test_metrics"]["threshold"] == result["val_metrics"]["best_threshold"]
     assert result["best_C"] in (0.1, 1.0)
-    assert (tmp_path / "exp" / "cls" / "results" / "results.json").exists()
+    run = Path(result["run_dir"])
+    assert run.parent == tmp_path / "runs" / "cls"  # runs_dir defaults to <checkpoint_dir>/../runs
+    for name in ("metrics.json", "meta.json", "config.yaml", "predictions_val.csv", "predictions_test.csv",
+                 "hyperparameter_search.csv"):
+        assert (run / name).exists(), name
+    pred = pd.read_csv(run / "predictions_test.csv")
+    assert len(pred) == 120 and set(pred["label"]) == {0, 1}
+    index = pd.read_csv(tmp_path / "runs" / "index.csv")
+    assert index["status"].tolist() == ["success"] and index.loc[0, "seed"] == 42
 
     config["ablation_mode"] = "text_image"  # image modes stay blocked
     with pytest.raises(RuntimeError, match="image modalities are blocked"):
         run_classical(config, "cls")
+    assert pd.read_csv(tmp_path / "runs" / "index.csv")["status"].tolist() == ["success", "failed"]
 
 
 class _SyntheticMultimodal(torch.utils.data.Dataset):
@@ -455,6 +464,7 @@ def test_baselines_train_end_to_end_with_shared_trainer(tmp_path, config_name):
     config["model"]["baseline"].update(TEST_BASELINE_CFG)
     config["metadata_features"] = ["a", "b", "c"]
     config["paths"]["checkpoint_dir"] = str(tmp_path / "experiments")
+    config["paths"]["runs_dir"] = str(tmp_path / "runs")
     config["data"]["num_workers"] = 0
     config["training"].update(batch_size=4, use_amp=False, freeze_encoder_epochs=1)
 

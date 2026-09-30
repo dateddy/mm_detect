@@ -218,7 +218,11 @@ python scripts/train.py --config configs/base.yaml
 python scripts/train.py --config configs/base.yaml --dry_run --device cpu   # pipeline check
 ```
 
-Outputs go to `experiments/<experiment_name>/{checkpoints,logs,results}` inside the project.
+Each run writes one folder `runs/<experiment>/s<seed>_<timestamp>/` inside the project
+(config.yaml, meta.json with the git commit and data md5, history.csv with train/val
+loss, AUC, F1 and accuracy per epoch, predictions_{val,test}.csv, metrics.json, a quick
+curves.png, train.log, checkpoints/best.pt + last.pt) and one row in `runs/index.csv`.
+See `mmd_core/tracking.py`; notebooks read these files with its `load_*` helpers.
 Set `training.accumulation_steps` to trade batch size for GPU memory.
 
 ### 4. Evaluate on test set
@@ -299,12 +303,16 @@ PhoBERT and ViT are fully frozen. Only the projection layers, metadata MLP, cros
 **Phase 2 — End-to-end fine-tuning (epochs 4–30)**
 The top-4 transformer blocks of PhoBERT and ViT are unfrozen at `lr=1e-5` (10× lower than fusion components). Early stopping monitors validation macro-F1 with patience=5.
 
-### Resuming from checkpoint
+### Resuming an interrupted run
+
+`checkpoints/last.pt` holds the full training state (model, optimizer, scheduler,
+early stopping, RNG) and is overwritten after every epoch, so a run stopped by a
+preempted VM continues exactly where it was:
 
 ```bash
 python scripts/train.py \
-  --config configs/base.yaml \
-  --resume outputs/checkpoints/epoch_10.pt
+  --config configs/model/multimodal.yaml \
+  --resume runs/multimodal_full/s42_20260930-101500
 ```
 
 ---
@@ -325,7 +333,8 @@ python scripts/train.py \
 ### Run all ablations
 
 ```bash
-python scripts/run_ablations.py --all                 # results in outputs/ablation_results/
+python scripts/run_ablations.py --all                 # runs/<mode>/..., rows in runs/index.csv
+python scripts/aggregate_results.py                   # tables -> runs/ablation_table.*
 python scripts/run_ablations.py --all --smoke-test    # 2 batches x 2 epochs per mode
 ```
 
@@ -421,8 +430,8 @@ mm_detect/
 │       ├── scripts/                    # prepare_data, train, run_ablations, evaluate, predict, ...
 │       ├── notebooks/                  # EDA, feature selection, results, error analysis
 │       ├── data/                       # raw/, processed/, embeddings/ (git-ignored)
-│       ├── experiments/                # checkpoints per run (git-ignored)
-│       └── outputs/                    # ablation results, figures, logs
+│       ├── runs/                       # one folder per run + index.csv (checkpoints git-ignored)
+│       └── outputs/                    # notebook figures/tables, data-prep logs
 │
 ├── tests/
 │   ├── regression/                     # model-equivalence snapshot vs pre-refactor reference

@@ -13,14 +13,17 @@ Usage (from the repo root):
     # Pipeline check only (2 batches x 2 epochs each)
     python projects/fb_ads_vn/scripts/run_ablations.py --all --smoke-test
 
-    # Skip already-completed runs
+    # Skip ablations whose latest runs/index.csv row is a success
     python projects/fb_ads_vn/scripts/run_ablations.py --all --skip-existing
 
     # Run on specific GPU
     CUDA_VISIBLE_DEVICES=0 python projects/fb_ads_vn/scripts/run_ablations.py --all
+
+Each ablation writes runs/<mode>/s<seed>_<timestamp>/ plus a row in
+runs/index.csv (mmd_core/tracking.py); smoke tests go to runs/_dry_run/.
+Tables: scripts/aggregate_results.py.
 """
 import argparse
-import json
 import logging
 import sys
 import time
@@ -31,7 +34,8 @@ from typing import List, Dict, Optional
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from mmd_core.pipeline import load_project_config, run_experiment
+from mmd_core.pipeline import load_project_config, run_experiment, runs_root
+from mmd_core.tracking import latest_runs
 from projects.fb_ads_vn.adapter.builder import build_datasets
 
 logger = logging.getLogger(__name__)
@@ -82,11 +86,9 @@ def parse_args():
     parser.add_argument("--smoke-test", action="store_true",
                         help="Pipeline check: 2 batches per epoch, 2 epochs per ablation")
     parser.add_argument("--skip-existing", action="store_true",
-                        help="Skip ablations whose output_dir already has a results.json")
+                        help="Skip ablations whose latest runs/index.csv row is a success")
     parser.add_argument("--max-epochs", type=int, default=None,
                         help="Override max_epochs in all configs (e.g., for quick experiments)")
-    parser.add_argument("--results-dir", default="outputs/ablation_results",
-                        help="Directory to save aggregated results")
     parser.add_argument("--continue-on-error", action="store_true",
                         help="Continue running other ablations if one crashes")
     return parser.parse_args()
@@ -108,9 +110,6 @@ def run_single_ablation(
     try:
         config = load_project_config(config_path, PROJECT_ROOT)
         config.setdefault("ablation_mode", mode)
-        if smoke_test:  # keep pipeline checks away from real results
-            config["paths"]["checkpoint_dir"] = str(Path(config["paths"]["checkpoint_dir"]) / "smoke_test")
-            config["output_dir"] = str(PROJECT_ROOT / "outputs" / "smoke_test" / mode)
         if max_epochs_override is not None and not smoke_test:
             config["training"]["max_epochs"] = max_epochs_override
 
@@ -120,28 +119,16 @@ def run_single_ablation(
             experiment_name=mode,
             dry_run=smoke_test,
             verify=True,
+            data_files=_data_files(config),
         )
         duration = time.time() - start_time
-        result.update({
-            "mode": mode,
-            "config_path": str(config_path),
-            "duration_seconds": duration,
-            "duration_human": f"{duration / 60:.1f} min",
-            "early_stopped": False,
-        })
-
-        output_dir = Path(config.get("output_dir", str(PROJECT_ROOT / "outputs" / mode)))
-        output_dir.mkdir(parents=True, exist_ok=True)
-        with open(output_dir / "results.json", "w") as f:
-            json.dump(result, f, indent=2, default=str)
-
         test_f1 = result["test_metrics"].get("f1_macro")
         test_f1_str = f"{test_f1:.4f}" if isinstance(test_f1, (int, float)) else "N/A"
         print(f"\n[DONE] {mode} finished in {duration / 60:.1f} min. "
-              f"Test F1-macro = {test_f1_str}")
-        return result
+              f"Test F1-macro = {test_f1_str} -> {result['run_dir']}")
+        return {**result, "mode": mode}
 
-    except Exception as e:
+    except Exception as e:  # the run folder and runs/index.csv already record the failure
         print(f"\n[TRAINING FAILED] {mode}: {e}")
         traceback.print_exc()
         return {
@@ -150,6 +137,12 @@ def run_single_ablation(
             "error": str(e),
             "duration_seconds": time.time() - start_time,
         }
+
+
+def _data_files(config: dict) -> tuple:
+    processed = Path(config["paths"]["processed_dir"])
+    return tuple(processed / f"{split}.csv" for split in ("train", "val", "test")) + (
+        Path(config["paths"]["metadata_scaler"]),)
 
 
 def main():
@@ -172,19 +165,12 @@ def main():
     print(f"Smoke test:      {args.smoke_test}")
     print(f"Max epochs:      {args.max_epochs or '(from config)'}")
     print(f"Skip existing:   {args.skip_existing}")
-    print(f"Results dir:     {args.results_dir}")
     print(f"Continue on err: {args.continue_on_error}")
     print(f"{'=' * 70}\n")
     
-    results_dir = Path(args.results_dir)
-    if args.smoke_test:  # never overwrite the real aggregate with a smoke run
-        results_dir = Path("outputs/smoke_test") / results_dir.name
-    if not results_dir.is_absolute():
-        results_dir = PROJECT_ROOT / results_dir
-    results_dir.mkdir(parents=True, exist_ok=True)
-    
+    root = runs_root(load_project_config("configs/base.yaml", PROJECT_ROOT))
     all_results = []
-    
+
     for mode in modes:
         if mode not in ABLATION_CONFIGS:
             print(f"[SKIP] Unknown mode: {mode}")
@@ -193,19 +179,12 @@ def main():
         config_path = ABLATION_CONFIGS[mode]
         
         # Skip if already done
-        if args.skip_existing:
-            config = load_project_config(config_path, PROJECT_ROOT)
-            output_dir = Path(config.get("output_dir", str(PROJECT_ROOT / "outputs" / mode)))
-            results_file = output_dir / "results.json"
-            if results_file.exists():
-                print(f"[SKIP-EXISTING] {mode}: results.json already exists at {results_file}")
-                try:
-                    with open(results_file) as f:
-                        all_results.append(json.load(f))
-                except Exception as e:
-                    print(f"  Error reading {results_file}: {e}")
+        if args.skip_existing and not args.smoke_test:
+            done = latest_runs(root)
+            if (done["experiment"] == mode).any():
+                print(f"[SKIP-EXISTING] {mode}: already a successful run in {root / 'index.csv'}")
                 continue
-        
+
         # Run the ablation
         try:
             result = run_single_ablation(
@@ -227,16 +206,12 @@ def main():
                 "error": str(e),
             })
     
-    # Save aggregated results
-    aggregate_path = results_dir / "all_ablations.json"
-    with open(aggregate_path, "w") as f:
-        json.dump(all_results, f, indent=2, default=str)
-    
     print(f"\n{'=' * 70}")
-    print(f"ALL ABLATIONS COMPLETE")
-    print(f"Aggregated results: {aggregate_path}")
+    print("ALL ABLATIONS COMPLETE")
+    if not args.smoke_test:
+        print(f"Run index: {root / 'index.csv'}  (tables: scripts/aggregate_results.py)")
     print(f"{'=' * 70}\n")
-    
+
     # Print summary table
     print_summary_table(all_results)
 

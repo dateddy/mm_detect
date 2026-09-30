@@ -4,7 +4,6 @@ defaults:
 
 ablation_mode: full_no_dropout
 experiment_name: ablation_no_dropout
-output_dir: outputs/ablation_no_dropout
 
 # Disable standard nn.Dropout layers only.
 # Modality dropout is a separate ablation: no_modality_dropout.yaml.

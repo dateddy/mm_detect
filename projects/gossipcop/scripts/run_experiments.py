@@ -6,23 +6,23 @@ Usage (from anywhere):
     python projects/gossipcop/scripts/run_experiments.py --groups baselines --seeds 42
     python projects/gossipcop/scripts/run_experiments.py --names text_metadata metadata_only --dry-run --device cpu
 
-Runs whose ablation mode needs images are recorded as "blocked" (not run)
-while data/processed/leakage_report.json blocks image modalities.
-Per-run results: outputs/<run>/results.json; aggregate: outputs/results/all_runs.json
-(merged by run name, so partial runs add to it).
---dry-run writes under outputs/dry_run/ and experiments/dry_run/ instead.
+Every run gets its own folder runs/<experiment>/s<seed>_<timestamp>/ and a row
+in runs/index.csv (mmd_core/tracking.py). Runs whose ablation mode needs images
+are indexed as "blocked" (not run) while data/processed/leakage_report.json
+blocks image modalities. --skip-existing skips (experiment, seed) pairs whose
+latest index row is a success. Dry runs go to runs/_dry_run/ and are not indexed.
 """
 
 import argparse
-import json
 import sys
-import time
 import traceback
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from mmd_core.pipeline import runs_root
+from mmd_core.tracking import latest_runs, record_skipped
 from projects.gossipcop.adapter.leakage import IMAGE_MODES, load_report
 from projects.gossipcop.scripts.train import prepare_config, train_config
 
@@ -86,59 +86,47 @@ def main() -> int:
         print("Leakage check failed, refusing to run: " + "; ".join(report["failures"]))
         return 1
 
-    results, failed = [], False
+    summary, failed = [], False
     for name in names:
         for seed in args.seeds:
-            config, run = prepare_config(EXPERIMENTS[name][1], seed)
-            if args.dry_run:  # keep pipeline checks away from real results
-                config["paths"]["checkpoint_dir"] = str(Path(config["paths"]["checkpoint_dir"]) / "dry_run")
-                config["output_dir"] = str(PROJECT_ROOT / "outputs" / "dry_run" / run)
-            out_dir = Path(config["output_dir"])
-            record = {"name": name, "group": EXPERIMENTS[name][0], "seed": seed, "run": run,
-                      "mode": config["ablation_mode"], "config": EXPERIMENTS[name][1]}
+            config, experiment = prepare_config(EXPERIMENTS[name][1], seed)
+            root = runs_root(config)
+            label = f"{experiment} s{seed}"
 
             if config["ablation_mode"] in IMAGE_MODES and not report["image_modalities_allowed"]:
-                results.append({**record, "status": "blocked",
-                                "reason": f"image modalities blocked: {report['image_rate_by_label']}"})
-                print(f"[BLOCKED] {run}")
+                if not args.dry_run:
+                    record_skipped(root, experiment, seed, config["ablation_mode"], "blocked",
+                                   f"image modalities blocked: {report['image_rate_by_label']}")
+                summary.append((label, "blocked", "image modalities blocked"))
+                print(f"[BLOCKED] {label}")
                 continue
-            if args.skip_existing and (out_dir / "results.json").exists():
-                results.append(json.loads((out_dir / "results.json").read_text(encoding="utf-8")))
-                print(f"[SKIP] {run}")
-                continue
+            if args.skip_existing and not args.dry_run:
+                done = latest_runs(root)
+                if ((done["experiment"] == experiment) & (done["seed"] == seed)).any():
+                    summary.append((label, "skipped", "already in runs/index.csv"))
+                    print(f"[SKIP] {label}")
+                    continue
 
-            print(f"\n{'#' * 70}\n# {run}  ({record['config']})\n{'#' * 70}")
-            t0 = time.time()
+            print(f"\n{'#' * 70}\n# {label}  ({EXPERIMENTS[name][1]})\n{'#' * 70}")
             try:
-                result = train_config(config, run, args.device, args.dry_run)
-                result.update(record, status="success", duration_seconds=time.time() - t0)
-                out_dir.mkdir(parents=True, exist_ok=True)
-                (out_dir / "results.json").write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
-                results.append(result)
+                result = train_config(config, experiment, args.device, args.dry_run)
                 t = result["test_metrics"]
-                print(f"[DONE] {run}: F1-macro={t['f1_macro']:.4f} AUC={t['auc_roc']:.4f}")
-            except Exception as e:
+                summary.append((label, "success", f"F1={t['f1_macro']:.4f} AUC={t['auc_roc']:.4f}"))
+                print(f"[DONE] {label}: F1-macro={t['f1_macro']:.4f} AUC={t['auc_roc']:.4f}")
+            except Exception as e:  # the run folder and index already record the failure
                 traceback.print_exc()
-                results.append({**record, "status": "failed", "error": f"{type(e).__name__}: {e}"})
+                summary.append((label, "failed", f"{type(e).__name__}: {e}"))
                 failed = True
                 if not args.continue_on_error:
                     break
         if failed and not args.continue_on_error:
             break
 
-    agg_dir = PROJECT_ROOT / "outputs" / ("dry_run" if args.dry_run else "") / "results"
-    agg_dir.mkdir(parents=True, exist_ok=True)
-    agg_path = agg_dir / "all_runs.json"
-    # Merge by run name so a partial run (--names/--groups) keeps earlier rows.
-    merged = {r["run"]: r for r in (json.loads(agg_path.read_text(encoding="utf-8")) if agg_path.exists() else [])}
-    merged.update({r["run"]: r for r in results})
-    agg_path.write_text(json.dumps(list(merged.values()), indent=2, default=str), encoding="utf-8")
     print(f"\n{'=' * 70}")
-    for r in results:
-        t = r.get("test_metrics", {})
-        score = f"F1={t['f1_macro']:.4f} AUC={t['auc_roc']:.4f}" if t else r.get("reason", r.get("error", ""))
-        print(f"{r['status']:8s} {r['run']:40s} {score}")
-    print(f"Aggregate ({len(merged)} runs) -> {agg_path}")
+    for label, status, info in summary:
+        print(f"{status:8s} {label:40s} {info}")
+    if not args.dry_run:
+        print(f"Index -> {runs_root(prepare_config(EXPERIMENTS[names[0]][1])[0]) / 'index.csv'}")
     return 1 if failed else 0
 
 

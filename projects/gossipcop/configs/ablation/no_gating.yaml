@@ -3,4 +3,3 @@
 
 ablation_mode: full_no_gating
 experiment_name: ablation_no_gating
-output_dir: outputs/ablation_no_gating

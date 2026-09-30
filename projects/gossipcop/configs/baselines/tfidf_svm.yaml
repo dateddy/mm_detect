@@ -4,7 +4,6 @@
 
 ablation_mode: text_only
 experiment_name: baseline_tfidf_svm
-output_dir: outputs/baseline_tfidf_svm
 model:
   architecture: TfidfSVM
   baseline:

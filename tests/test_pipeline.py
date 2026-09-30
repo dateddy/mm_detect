@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from torch.utils.data import Dataset
@@ -60,6 +61,7 @@ def make_config(tmp_path: Path, accumulation_steps: int = 1) -> dict:
     config["ablation_mode"] = "metadata_only"
     config["paths"]["checkpoint_dir"] = str(tmp_path / "experiments")
     config["paths"]["log_dir"] = str(tmp_path / "logs")
+    config["paths"]["runs_dir"] = str(tmp_path / "runs")
     config["data"]["num_workers"] = 0
     config["training"].update(
         batch_size=8,
@@ -78,7 +80,7 @@ def test_load_project_config_resolves_paths_against_project_root():
     assert config["ablation_mode"] == "full_no_gating"
     assert Path(config["paths"]["processed_dir"]).is_absolute()
     assert Path(config["paths"]["processed_dir"]).is_relative_to(FB_ROOT)
-    assert Path(config["output_dir"]).is_relative_to(FB_ROOT)
+    assert Path(config["paths"]["runs_dir"]) == FB_ROOT / "runs"
     # base.yaml values survive the merge
     assert config["model"]["text_model_name"] == "vinai/phobert-base-v2"
 
@@ -140,12 +142,81 @@ def test_run_experiment_end_to_end(tmp_path):
     assert result["verification"]["mode"] == "metadata_only"
     assert config["data"]["estimated_pos_rate"] == pytest.approx(result_pos_rate())
 
-    results_dir = tmp_path / "experiments" / "smoke" / "results"
-    saved = json.loads((results_dir / "results.json").read_text())
-    test_metrics = json.loads((results_dir / "test_metrics.json").read_text())
-    assert saved["test_metrics"]["f1_macro"] == pytest.approx(test_metrics["f1_macro"])
+    run = Path(result["run_dir"])
+    assert run.parent == tmp_path / "runs" / "smoke" and run.name.startswith("s42_")
+    for name in ("config.yaml", "meta.json", "history.csv", "metrics.json", "train.log", "curves.png",
+                 "predictions_val.csv", "predictions_test.csv"):
+        assert (run / name).exists(), name
+    # Only best.pt (weights) and last.pt (full state): no per-epoch files.
+    assert sorted(p.name for p in (run / "checkpoints").iterdir()) == ["best.pt", "last.pt"]
+    assert set(torch.load(run / "checkpoints" / "best.pt", weights_only=False)) == {"epoch", "metric", "model_state_dict"}
+    assert "optimizer_state_dict" in torch.load(run / "checkpoints" / "last.pt", weights_only=False)
+
+    saved = json.loads((run / "metrics.json").read_text())
     # The test split reuses the threshold tuned on val with the best checkpoint.
-    assert test_metrics["threshold"] == pytest.approx(saved["val_metrics"]["best_threshold"])
+    assert saved["test_metrics"]["threshold"] == pytest.approx(saved["val_metrics"]["best_threshold"])
+    meta = json.loads((run / "meta.json").read_text())
+    assert meta["status"] == "success" and meta["seed"] == 42 and "git_commit" in meta
+
+    history = pd.read_csv(run / "history.csv")
+    assert list(history["epoch"]) == [1, 2]
+    for col in ("train_loss", "train_auc_roc", "train_f1_macro_at_05", "train_accuracy_at_05",
+                "val_loss", "val_auc_roc", "val_f1_macro", "val_accuracy", "is_best"):
+        assert col in history, col
+    assert history["is_best"].sum() >= 1 and saved["best_epoch"] in list(history["epoch"])
+
+    # Saved predictions reproduce the reported test metrics.
+    from sklearn.metrics import roc_auc_score
+    pred = pd.read_csv(run / "predictions_test.csv")
+    assert len(pred) == 32 and pred["sample_id"].notna().all()
+    assert roc_auc_score(pred["label"], pred["proba"]) == pytest.approx(saved["test_metrics"]["auc_roc"], abs=1e-5)
+
+    index = pd.read_csv(tmp_path / "runs" / "index.csv")
+    assert len(index) == 1 and index.loc[0, "status"] == "success"
+    assert index.loc[0, "test_auc_roc"] == pytest.approx(saved["test_metrics"]["auc_roc"])
+    assert (tmp_path / "runs" / index.loc[0, "path"]) == run
+
+
+def test_dry_run_is_kept_out_of_the_index(tmp_path):
+    config = make_config(tmp_path)
+    result = run_experiment(config, synthetic_builder, experiment_name="smoke", device="cpu", dry_run=True)
+    assert Path(result["run_dir"]).is_relative_to(tmp_path / "runs" / "_dry_run")
+    assert not (tmp_path / "runs" / "index.csv").exists()
+
+
+def test_resume_after_interruption_matches_an_uninterrupted_run(tmp_path, monkeypatch):
+    def four_epochs(root):
+        cfg = make_config(root)
+        cfg["training"].update(max_epochs=4, patience=10)
+        return cfg
+
+    full = run_experiment(four_epochs(tmp_path / "a"), synthetic_builder, experiment_name="x", device="cpu")
+
+    original = Trainer._append_history
+
+    def crash_on_third_epoch(self, epoch, *args, **kwargs):
+        if epoch == 2:
+            raise KeyboardInterrupt("simulated VM preemption")
+        return original(self, epoch, *args, **kwargs)
+
+    monkeypatch.setattr(Trainer, "_append_history", crash_on_third_epoch)
+    with pytest.raises(KeyboardInterrupt):
+        run_experiment(four_epochs(tmp_path / "b"), synthetic_builder, experiment_name="x", device="cpu")
+    monkeypatch.setattr(Trainer, "_append_history", original)
+
+    run_b = next((tmp_path / "b" / "runs" / "x").iterdir())
+    assert json.loads((run_b / "meta.json").read_text())["status"] == "interrupted"
+    resumed = run_experiment(four_epochs(tmp_path / "b"), synthetic_builder, experiment_name="x",
+                             device="cpu", resume=str(run_b))
+    assert resumed["run_dir"] == str(run_b)
+
+    cols = lambda h: h.drop(columns="seconds")
+    h_full = cols(pd.read_csv(Path(full["run_dir"]) / "history.csv"))
+    h_res = cols(pd.read_csv(run_b / "history.csv"))
+    pd.testing.assert_frame_equal(h_full, h_res)
+    assert resumed["test_metrics"]["auc_roc"] == pytest.approx(full["test_metrics"]["auc_roc"])
+    statuses = pd.read_csv(tmp_path / "b" / "runs" / "index.csv")["status"].tolist()
+    assert statuses == ["interrupted", "success"]
 
 
 def test_expected_param_ranges_cover_reference_models():

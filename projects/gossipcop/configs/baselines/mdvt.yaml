@@ -8,7 +8,6 @@
 
 ablation_mode: text_image
 experiment_name: baseline_mdvt
-output_dir: outputs/baseline_mdvt
 model:
   architecture: MDVT
   text_model_name: bert-base-uncased

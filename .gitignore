@@ -50,6 +50,11 @@ env/
 experiments/
 outputs/
 
+# Run folders (mmd_core/tracking.py): results, histories and predictions are
+# tracked; weights and pipeline checks are not.
+**/runs/**/checkpoints/
+**/runs/_dry_run/
+
 # Logs
 *.log
 logs/

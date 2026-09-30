@@ -5,7 +5,6 @@
 
 ablation_mode: text_only
 experiment_name: baseline_tfidf_lr
-output_dir: outputs/baseline_tfidf_lr
 model:
   architecture: TfidfLR
   baseline:
