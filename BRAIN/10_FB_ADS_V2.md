@@ -94,3 +94,15 @@ Bị ngắt thì chạy lại đúng lệnh cũ, phần đã xong được bỏ 
 1. **Giới hạn phải ghi trong paper.** Không còn nhãn riêng của từng người nên không tính được độ đồng thuận. Follower và tương tác được soi thủ công, không lưu lại, nên model thiếu thông tin mà người gán đã dùng. Cách bù: gán lại độc lập một mẫu nhỏ để có độ đồng thuận.
 2. 84 text mang cả hai nhãn (đếm ở v1).
 3. Chọn ngưỡng khi tỷ lệ nhãn thay đổi theo thời gian.
+
+## 7. Gán lại để đo độ đồng thuận (chờ dat quyết định)
+
+300 quảng cáo lấy ngẫu nhiên, mỗi text và mỗi page chỉ xuất hiện một lần, bỏ quảng cáo không có chữ. File gán không chứa nhãn cũ và mã quảng cáo.
+
+```bash
+python projects/fb_ads_vn/scripts/relabel_v2.py sheets   --out relabel   # 3 file Excel
+python projects/fb_ads_vn/scripts/relabel_v2.py pictures --out relabel   # ảnh M001.jpg..., chạy sau prepare_images_v2.py
+python projects/fb_ads_vn/scripts/relabel_v2.py score relabel/gan-nhan-nguoi-*.xlsx
+```
+
+`score` in Krippendorff alpha (kèm khoảng tin cậy 95%) và tỷ lệ nhãn đa số trùng nhãn cũ. Mẫu mỗi page một quảng cáo nên con số này nói về các nội dung khác nhau, không phải về toàn bộ 15.993 dòng.

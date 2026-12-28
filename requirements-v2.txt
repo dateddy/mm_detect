@@ -13,4 +13,5 @@ scikit-learn>=1.5
 pillow>=10
 pyyaml
 matplotlib
+openpyxl
 pytest

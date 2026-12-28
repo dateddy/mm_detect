@@ -79,3 +79,6 @@ htmlcov/
 .env
 .env.local
 config.local.yaml
+
+# Relabelling sheets hold ad texts
+relabel/
