@@ -45,6 +45,7 @@ env/
 **/data/raw/
 **/data/processed/
 **/data/processed_v2/
+**/data/processed_shortcuts/
 **/data/embeddings/
 
 # Outputs
