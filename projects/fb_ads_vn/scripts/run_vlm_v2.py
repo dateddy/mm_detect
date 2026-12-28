@@ -6,8 +6,9 @@
 
 The score is the logit of "Yes" minus the logit of "No" right after the prompt, so
 the model gives a ranking and is compared like every other method. LoRA training
-uses the same quantity in a class-balanced binary loss. The page name is never
-shown. Finished splits are skipped.
+uses the same quantity in a class-balanced binary loss. The page name is
+hidden, unless --show-page is given: the annotators saw the page, so that variant
+is stored under its own name and reported apart. Finished splits are skipped.
 """
 
 import argparse
@@ -35,8 +36,9 @@ SPLITS = [f"fold{k}" for k in range(N_FOLDS)] + [TEMPORAL]
 class Prompter:
     """Turns ads into padded model inputs that end where the answer starts."""
 
-    def __init__(self, df, processor, template, creatives, max_chars, side):
+    def __init__(self, df, processor, template, creatives, max_chars, side, show_page=False):
         self.texts = df["text"].tolist()
+        self.pages = [f"\nPage name: {name}\n" if show_page else "" for name in df["page_name"]]
         self.files = [Path(creatives) / f"{i}.jpg" if ok else None
                       for i, ok in zip(df["id"], df["image_usable"])]
         self.processor, self.template, self.max_chars, self.side = processor, template, max_chars, side
@@ -46,7 +48,7 @@ class Prompter:
         prompts, pictures = [], []
         for i in rows:
             content = [{"type": "text", "text": self.template.replace(
-                "{text}", self.texts[i][: self.max_chars] or "(no text)")}]
+                "{page}", self.pages[i]).replace("{text}", self.texts[i][: self.max_chars] or "(no text)")}]
             if self.files[i] is not None:
                 with Image.open(self.files[i]) as opened:
                     picture = opened.convert("RGB")
@@ -133,6 +135,7 @@ def main():
     parser.add_argument("--max-chars", type=int, default=1500)
     parser.add_argument("--side", type=int, default=448, help="Longest side of the picture in pixels")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--show-page", action="store_true", help="Put the page name in the prompt")
     parser.add_argument("--dry-run", action="store_true", help="16 ads per part, saves nothing")
     args = parser.parse_args()
 
@@ -142,7 +145,7 @@ def main():
     df, store = load_v2(data), ScoreStore(data / "predictions")
     if "image_usable" not in df:
         parser.error("run prepare_images_v2.py first")
-    method = f"vlm_{args.mode}"
+    method = f"vlm_{args.mode}" + ("_page" if args.show_page else "")
     jobs = [(s, k) for s in args.seeds for k in args.splits if args.dry_run or not store.has(method, s, k)]
     if not jobs:
         print(f"{method}: all done")
@@ -150,7 +153,8 @@ def main():
     processor = AutoProcessor.from_pretrained(args.model)
     dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
     load = lambda: AutoModelForImageTextToText.from_pretrained(args.model, dtype=dtype).to(device)
-    prompter = Prompter(df, processor, Path(args.prompt).read_text(), data / "creatives", args.max_chars, args.side)
+    prompter = Prompter(df, processor, Path(args.prompt).read_text(), data / "creatives", args.max_chars, args.side,
+                        args.show_page)
     answers = answer_ids(processor.tokenizer)
     pick = lambda parts: tuple(p[:16] for p in parts) if args.dry_run else parts
 

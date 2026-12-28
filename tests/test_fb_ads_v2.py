@@ -287,6 +287,22 @@ def tiny_vlm(tmp_path_factory):
     return root
 
 
+def test_page_name_is_shown_only_when_asked(tiny_vlm, tmp_path):
+    from transformers import AutoProcessor
+    from projects.fb_ads_vn.scripts.run_vlm_v2 import Prompter
+
+    df = pd.DataFrame({"id": ["1"], "text": ["mua {page} ngay"], "page_name": ["TrangX"], "image_usable": [False]})
+    template = (REPO_ROOT / "projects/fb_ads_vn/configs/v2/vlm_prompt.txt").read_text()
+    for show in (True, False):
+        processor, seen = AutoProcessor.from_pretrained(tiny_vlm), []
+        prompter = Prompter(df, processor, template, tmp_path, 100, 32, show)
+        original = processor.apply_chat_template
+        processor.apply_chat_template = lambda m, **k: seen.append(m[0]["content"][0]["text"]) or original(m, **k)
+        prompter([0])
+        assert ("TrangX" in seen[0]) == show
+        assert "mua {page} ngay" in seen[0] and seen[0].count("{") == 1
+
+
 def run_script(name, *options):
     import subprocess
 
@@ -322,9 +338,10 @@ def test_scripts_from_raw_data_to_table(raw, tiny_models, tiny_vlm, tmp_path):
 
     vlm = ("--model", tiny_vlm, "--data", data, "--device", "cpu", "--epochs", 1)
     run_script("run_vlm_v2.py", "--mode", "zero_shot", *vlm)
+    run_script("run_vlm_v2.py", "--mode", "zero_shot", "--show-page", *vlm)
     run_script("run_vlm_v2.py", "--mode", "lora", "--splits", *folds, *vlm)
     out = run_script("summarize_v2.py", "--data", data, "--results", tmp_path / "results", "--bootstrap", 20,
                      "--combine", "all=experts+vlm_lora", "--reference", "vlm_zero_shot")
     summary = pd.read_csv(tmp_path / "results/folds_summary.csv", index_col="method")
-    assert set(summary.index) == {"experts", "vlm_lora", "vlm_zero_shot", "all"}
+    assert set(summary.index) == {"experts", "vlm_lora", "vlm_zero_shot", "vlm_zero_shot_page", "all"}
     assert summary.loc["experts", "seeds"] == 2 and summary.loc["all", "f1_low"] <= summary.loc["all", "f1_high"]

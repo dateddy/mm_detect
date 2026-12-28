@@ -88,7 +88,9 @@ Bị ngắt thì chạy lại đúng lệnh cũ, phần đã xong được bỏ 
 
 ## 6. Còn mở
 
-0. Theo dat (2026-12-28): 3 người gán nhãn, có nhìn text, ảnh, tương tác, page và follower, cùng tiêu chí chung cho một số dạng bài. Vì vậy thông tin page là một phần của cách tạo nhãn, không thuần túy là đường tắt. Paper cần nói rõ: điểm cao từ tên page có thể phản ánh cách gán nhãn, và không chứng minh model hiểu nội dung. Tương tác và follower không có trong CSV, nên model thiếu một phần thông tin mà người gán đã dùng.
-1. Nhãn chưa có định nghĩa bằng văn bản. `configs/v2/vlm_prompt.txt` đang dùng định nghĩa tạm do Claude viết, ảnh hưởng trực tiếp tới VLM zero-shot.
+0. **Cách gán nhãn (theo dat, 2026-12-28).** 3 người gán, có nhìn text, ảnh, tương tác, page và follower. Cả nhóm thống nhất một bộ dạng bài rồi gán theo đó; gặp dạng lạ thì bàn lại và bỏ phiếu. Các dạng bị coi là gây hiểu lầm gồm phẫu thuật thẩm mỹ, thuốc, giảm giá ảo, page giả mạo chính chủ và các dạng tương tự. `configs/v2/vlm_prompt.txt` viết theo các ý này.
+   - Thông tin page là một phần của cách tạo nhãn, không thuần túy là đường tắt. Điểm cao từ tên page có thể phản ánh cách gán nhãn, và không chứng minh model hiểu nội dung. Vì vậy VLM zero-shot chạy thêm bản có tên page (`vlm_zero_shot_page`), báo riêng.
+   - Gán theo dạng bài cũng giải thích vì sao nhãn đi sát chủ đề: phải báo điểm trong từng chủ đề.
+1. **Giới hạn phải ghi trong paper.** Không còn nhãn riêng của từng người nên không tính được độ đồng thuận. Follower và tương tác được soi thủ công, không lưu lại, nên model thiếu thông tin mà người gán đã dùng. Cách bù: gán lại độc lập một mẫu nhỏ để có độ đồng thuận.
 2. 84 text mang cả hai nhãn (đếm ở v1).
 3. Chọn ngưỡng khi tỷ lệ nhãn thay đổi theo thời gian.

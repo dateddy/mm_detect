@@ -50,6 +50,7 @@ case "${1:-}" in
     python $S/run_cpu_baselines.py
     python $S/train_neural_v2.py --methods $PILOT --seeds 0
     python $S/run_vlm_v2.py --mode zero_shot
+    python $S/run_vlm_v2.py --mode zero_shot --show-page
     python $S/run_vlm_v2.py --mode lora $VLM
     tables folds fold4.csv ;;
   full)
@@ -58,6 +59,7 @@ case "${1:-}" in
     python $S/train_neural_v2.py --methods $ALL --seeds 0 1 2
     python $S/train_neural_v2.py --methods $ALL --seeds 0 1 2 --splits temporal
     python $S/run_vlm_v2.py --mode zero_shot --splits fold0 fold1 fold2 fold3 fold4 temporal
+    python $S/run_vlm_v2.py --mode zero_shot --show-page --splits fold0 fold1 fold2 fold3 fold4 temporal
     python $S/run_vlm_v2.py --mode lora --splits fold0 fold1 fold2 fold3 fold4 temporal $VLM
     tables folds fold4.csv
     tables temporal temporal.csv ;;
