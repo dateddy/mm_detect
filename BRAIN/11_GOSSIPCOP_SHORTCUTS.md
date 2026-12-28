@@ -2,7 +2,7 @@
 
 - **Ngày:** 2026-12-28
 - **Code:** `projects/gossipcop/scripts/shortcut_study.py`, bảng ở `projects/gossipcop/results_shortcuts/`
-- **Vai trò trong paper:** phần phụ, chỉ dùng chữ, để đối chiếu với FB Ads (`BRAIN/10_FB_ADS_V2.md`, mục T8)
+- **Vai trò trong paper:** phần phụ, chỉ dùng chữ và số tweet, để đối chiếu với FB Ads (`BRAIN/10_FB_ADS_V2.md`, mục T8)
 
 ## Dữ liệu
 
@@ -37,8 +37,29 @@ AUC, trung bình 5 fold và 3 lần chia. "Text + metadata" là TF-IDF ký tự 
 
 Khoảng tin cậy 95% lấy mẫu lại theo tên miền, tính trên lần chia đầu tiên.
 
+## Thêm thân bài
+
+`Jinyan1/GossipCop` trên Hugging Face (phần do người viết: HF và HR) có thân bài của 12.252 bài. Cả 12.252 bài khớp mã và nhãn với FakeNewsNet. Bài có thân bài trùng nhau được gom chung một nhóm. Sau khi bỏ nhóm mang cả hai nhãn (gồm cả các trang lỗi lặp lại) còn 11.734 bài, 32,8% tin giả. Vì tập này nhỏ hơn và tỷ lệ nhãn khác, chỉ so các dòng trong bảng này với nhau.
+
+| AUC | Tiêu đề (TF-IDF từ) | Tiêu đề + thân bài (TF-IDF từ) | Tiêu đề + metadata | Tiêu đề + thân bài + metadata |
+|---|---|---|---|---|
+| Ngẫu nhiên | 0,870 | 0,899 | 0,912 | 0,922 |
+| Không trùng nội dung | 0,866 | 0,889 | 0,909 | 0,916 |
+| Không trùng nội dung và tên miền | 0,858 | 0,881 | 0,902 | 0,911 |
+
+- Kết luận không đổi: từ chia ngẫu nhiên sang cách chia chặt nhất, bản đầy đủ nhất chỉ giảm 0,011.
+- Với tên miền chưa từng thấy, thân bài thêm 0,010 AUC [0,002; 0,014] cho bản có metadata, và 0,022 [0,006; 0,030] cho bản chỉ có chữ.
+- Theo thời gian và tên miền mới (train chỉ còn 1.082 bài), lợi ích của thân bài chưa rõ: +0,005 [−0,010; +0,020].
+
+Chạy lại: gộp hai file parquet thành CSV có cột `id`, `text`, rồi
+
+```bash
+python projects/gossipcop/scripts/shortcut_study.py --bodies <file.csv> \
+    --scores projects/gossipcop/data/processed_shortcuts/bodies --results projects/gossipcop/results_shortcuts/bodies
+```
+
 ## Giới hạn
 
-- Chỉ có tiêu đề, nên AUC của phần chữ không so trực tiếp được với các paper dùng cả thân bài.
+- Thân bài chỉ có cho hơn một nửa số bài.
 - Chưa chạy model neural trên các cách chia này.
-- Một số tiêu đề là lỗi thu thập ("Contact Support", tên trang web), chưa lọc.
+- Một số tiêu đề và thân bài là lỗi thu thập ("Contact Support", trang báo lỗi), mới chỉ loại được các bản lặp lại mang cả hai nhãn.

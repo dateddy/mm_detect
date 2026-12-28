@@ -15,7 +15,10 @@ models are trained under protocols that remove one kind of overlap at a time.
     time          first tweeted earliest = train, latest = test, no title in two sets
     time_domain   ... and no near-copy or publisher in two sets
 
-The repository's data has headlines only. Stories carrying both labels are
+The repository's data has headlines only. ``--bodies`` takes a CSV with the columns
+id and text (made from the parquet files HF and HR of huggingface.co/datasets/Jinyan1/GossipCop,
+the human-written part) and repeats the study on the stories found there, with a
+model that reads headline and body. Copies are then looked for in both. Stories carrying both labels are
 dropped first. The publisher and the form of the URL are never inputs of a text
 model; they are scored apart to show what they give away.
 """
@@ -68,11 +71,28 @@ def first_tweet(ids) -> pd.Timestamp:
     return pd.Timestamp((min(ids) >> 22) + TWITTER_EPOCH_MS, unit="ms") if ids else pd.NaT
 
 
-def load(raw_dir: Path) -> pd.DataFrame:
+BODY_KEY_CHARS = 1000  # enough to recognise an article that was collected twice
+
+
+class AnyCopy:
+    """A story is a copy when its headline or its body is one."""
+
+    def __init__(self, *keys):
+        self.indexes = [NearDuplicateIndex(k) for k in keys]
+
+    def copies_of(self, rows, reference):
+        return np.logical_or.reduce([i.copies_of(rows, reference) for i in self.indexes])
+
+
+def load(raw_dir: Path, bodies: Path | None = None) -> pd.DataFrame:
     df = pd.concat([pd.read_csv(raw_dir / f"gossipcop_{name}.csv").assign(label=label)
                     for name, label in (("fake", 1), ("real", 0))], ignore_index=True)
     df["title"] = df["title"].fillna("").astype(str)
-    df["group_id"] = assign_duplicate_groups(df, "news_url")
+    if bodies is not None:
+        df = df.merge(pd.read_csv(bodies, usecols=["id", "text"]).rename(columns={"text": "body"}), on="id")
+        df["title_body"] = df["title"] + "\n" + df["body"].fillna("")
+        df["body_key"] = df["body"].fillna("").map(normalize_title).str[:BODY_KEY_CHARS]
+    df["group_id"] = assign_duplicate_groups(df, "news_url", "body" if bodies is not None else None)
     df = drop_conflicting_groups(df)[0].reset_index(drop=True)
     df["text"] = df["title"]
     df["text_key"] = df["title"].map(normalize_title)
@@ -109,7 +129,9 @@ MODELS = {
     "title_char": tfidf_lr("text", **CHAR),
     "meta_rf": forest(TITLE_FEATURES + SOCIAL_FEATURES),
 }
-COMBINED = "cpu_text_meta"  # title_char + meta_rf, equal weights, as for the ads
+BODY_MODEL = "title_body_word"
+# Equal weights, as for the ads.
+COMBINED = {"cpu_text_meta": ["title_char", "meta_rf"], "cpu_body_meta": [BODY_MODEL, "meta_rf"]}
 
 
 def _rotate(folds):
@@ -163,10 +185,10 @@ def protocol_splits(df, partition, index, time_too=True) -> dict:
 def _fold_metrics(parts, times):
     """Mean over folds of F1-macro and AUC, for one weight per story."""
     rows = []
-    for y, p, hit, story in parts:
+    for y, pairs, hit, story in parts:
         w = times[story]
         f1 = [2 * w[(y == c) & (hit == c)].sum() / max(w[y == c].sum() + w[hit == c].sum(), 1e-12) for c in (0, 1)]
-        rows.append([np.mean(f1), roc_auc_score(y, p, sample_weight=w)])
+        rows.append([np.mean(f1), np.divide(*pairs.count(w))])
     return np.mean(rows, axis=0)
 
 
@@ -180,6 +202,7 @@ def compare(parts: dict, publishers, pairs, n=1000, seed=0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     codes, names = pd.factorize(publishers)
     keys = sorted({k for pair in pairs for k in pair})
+    parts = {k: [(y, _Pairs(y, p), hit, story) for y, p, hit, story in parts[k]] for k in keys}
     draws = {k: np.empty((n + 1, len(METRICS))) for k in keys}
     for i in range(n + 1):
         times = np.ones(len(codes)) if i == 0 else np.bincount(
@@ -214,6 +237,7 @@ def same_publisher_auc(parts, publishers, n=1000, seed=0) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--raw", type=Path, default=PROJECT_ROOT / "data/raw/fakenewsnet")
+    parser.add_argument("--bodies", type=Path, help="CSV with id and text; use other --scores and --results folders")
     parser.add_argument("--scores", type=Path, default=PROJECT_ROOT / "data/processed_shortcuts")
     parser.add_argument("--results", type=Path, default=PROJECT_ROOT / "results_shortcuts")
     parser.add_argument("--partitions", type=int, default=3)
@@ -221,20 +245,25 @@ def main():
     parser.add_argument("--bootstrap", type=int, default=1000)
     args = parser.parse_args()
 
-    df = load(args.raw)
+    df = load(args.raw, args.bodies)
     y, domains = df["label"].to_numpy(), df["publisher"].to_numpy()
-    index = NearDuplicateIndex(df["text_key"])
+    if args.bodies is None:
+        models, combined, index = MODELS, {"cpu_text_meta": COMBINED["cpu_text_meta"]}, AnyCopy(df["text_key"])
+    else:
+        models, combined = MODELS | {BODY_MODEL: tfidf_lr("title_body", **WORD)}, COMBINED
+        index = AnyCopy(df["text_key"], df["body_key"])
+    print(f"{len(df)} stories, {y.mean():.1%} fake, {len(np.unique(domains))} publishers", flush=True)
     rows, parts = [], {}
     for partition in range(args.partitions) if args.only is None else [args.only]:
         for protocol, splits in protocol_splits(df, partition, index, time_too=partition == 0).items():
             store = ScoreStore(args.scores / protocol)
             for split, (train, val, test) in splits.items():
-                for name, fit in MODELS.items():
+                for name, fit in models.items():
                     if not store.has(name, partition, split):
                         predict = fit(df, train)
                         store.save(name, partition, split, df["id"], val, test, predict(val), predict(test))
-                scores = {m: store.load(m, partition, split, df["id"], val, test) for m in MODELS}
-                scores[COMBINED] = average([scores["title_char"], scores["meta_rf"]])
+                scores = {m: store.load(m, partition, split, df["id"], val, test) for m in models}
+                scores |= {name: average([scores[m] for m in members]) for name, members in combined.items()}
                 for name, (p_val, p_test) in scores.items():
                     cut = tune_threshold(y[val], p_val)
                     s = score(y[test], p_test, cut, np.ones(len(test)))
@@ -255,10 +284,13 @@ def main():
     for m in METRICS:
         summary[f"{m}_sd"] = table.groupby(["protocol", "method"], sort=False)[m].std()
 
-    names = [*MODELS, COMBINED]
+    names = [*models, *combined]
+    versus = [("cpu_text_meta", "title_char"), ("cpu_text_meta", "meta_rf")]
+    if args.bodies is not None:
+        versus += [(BODY_MODEL, "title_word"), ("cpu_body_meta", "cpu_text_meta"), ("cpu_body_meta", BODY_MODEL)]
     pairs = [((a, m), (b, m)) for a, b in PAIRS for m in names]
     pairs += [((p, a), (p, b)) for p in ("title_near", "domain", "time_domain")
-              for a, b in ((COMBINED, "title_char"), (COMBINED, "meta_rf"))]
+              for a, b in versus]
     differences = compare(parts, domains, pairs, args.bootstrap)
     for side in "ab":
         differences[[f"{side}_protocol", f"{side}_method"]] = differences.pop(side).tolist()

@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from projects.fb_ads_vn.adapter.splits_v2 import NearDuplicateIndex
+from projects.gossipcop.adapter.splits import assign_duplicate_groups
 from projects.gossipcop.scripts import shortcut_study as study
 
 
@@ -29,7 +29,7 @@ def stories():
 
 
 def test_protocols_remove_what_they_promise(stories):
-    splits = study.protocol_splits(stories, 0, NearDuplicateIndex(stories["text_key"]))
+    splits = study.protocol_splits(stories, 0, study.AnyCopy(stories["text_key"]))
     assert set(splits) == {*study.FOLD_PROTOCOLS, *study.TIME_PROTOCOLS}
 
     def shared(protocol, column):
@@ -53,3 +53,21 @@ def test_same_publisher_auc_ignores_the_publisher():
     by_publisher, perfect = (publishers == "a").astype(float), y + 0.0
     auc = lambda p: study.same_publisher_auc([(y, p, y, story)], publishers, n=20)["auc"]
     assert auc(by_publisher) == 0.5 and auc(perfect) == 1
+
+
+def test_same_body_joins_a_group_and_counts_as_a_copy():
+    df = pd.DataFrame({"title": ["a", "b", "c"], "news_url": ["u", "v", "w"], "body": ["One text.", "one text", ""]})
+    group = assign_duplicate_groups(df, "news_url", "body")
+    assert group[0] == group[1] != group[2]
+    index = study.AnyCopy(df["title"], df["body"].str.lower().str.strip("."))
+    assert index.copies_of(np.array([1, 2]), np.array([0])).tolist() == [True, False]
+
+
+def test_compare_matches_a_direct_auc():
+    rng = np.random.default_rng(1)
+    y, p, q = rng.integers(0, 2, 80), rng.random(80).round(1), rng.random(80)
+    story, hit = np.arange(80), rng.integers(0, 2, 80)
+    out = study.compare({"p": [(y, p, hit, story)], "q": [(y, q, hit, story)]}, np.arange(80) // 4, [("p", "q")], n=20)
+    auc = out.set_index("metric").loc["auc"]
+    assert auc["diff"] == pytest.approx(study.roc_auc_score(y, p) - study.roc_auc_score(y, q))
+    assert auc["low"] < auc["high"]
