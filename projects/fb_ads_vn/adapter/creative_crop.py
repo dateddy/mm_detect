@@ -7,6 +7,7 @@ avatar and the ad text next to the picture. Some screenshots show no ad at all:
 * ``error``  - the browser's "This page isn't working" screen;
 * ``notice`` - Meta's "this ad was run by an account ... we later disabled";
   this states the label and must never reach a model;
+* ``no_video`` - "Sorry, we're having trouble with playing this video";
 * ``blank``  - no card was drawn.
 
 ``locate_creative`` returns the status and, for ``ok``/``fallback``, the crop
@@ -25,23 +26,24 @@ HEADER_PX = 52          # avatar, page name, "Sponsored", library id
 FOOTER_PX = 48          # link title and button
 NOTICE_MAX_HEIGHT = 235  # a card with a notice instead of an ad is this short
 MIN_CREATIVE_PX = 60
-CARD_WIDTH = (280, 380)
+CARD_WIDTH = (230, 380)
+MIN_RUN_PX = 6          # shorter runs are separator lines
+LONGEST_FOOTER_PX = 120  # more than this below the picture means that its lower part is white
+MIN_PLAYER_PX = 30
+PLAYER_GREY = (110, 150)
 WHITE = 246
 
 
 class Creative(NamedTuple):
-    status: str                                  # ok | fallback | notice | error | blank
+    status: str                                  # ok | fallback | notice | error | no_video | blank
     box: tuple[int, int, int, int] | None        # left, top, right, bottom
 
 
-def _longest_run(mask: np.ndarray, max_gap: int = 6) -> tuple[int, int]:
-    """Longest run of True, bridging gaps of at most ``max_gap``."""
-    rows = np.flatnonzero(mask)
-    if len(rows) == 0:
-        return 0, 0
-    parts = np.split(rows, np.flatnonzero(np.diff(rows) > max_gap + 1) + 1)
-    best = max(parts, key=lambda p: p[-1] - p[0])
-    return int(best[0]), int(best[-1]) + 1
+def _span(mask: np.ndarray, min_run: int) -> tuple[int, int]:
+    """From the first to the last run of at least ``min_run`` True values."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], mask, [False]]).astype(int)))
+    runs = [(a, b) for a, b in edges.reshape(-1, 2) if b - a >= min_run]
+    return (int(runs[0][0]), int(runs[-1][1])) if runs else (0, 0)
 
 
 def _find_card(gray: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -67,12 +69,19 @@ def locate_creative(image: Image.Image) -> Creative:
     if not CARD_WIDTH[0] <= right - left <= CARD_WIDTH[1]:
         return Creative("blank", None)
 
-    # Text leaves a white margin at both card edges; a picture does not.
+    # Text leaves a white margin at both card edges; a picture reaches at least one,
+    # though not always over its whole height.
     inner = gray[top:bottom, left:right] < WHITE
-    edge = np.concatenate([inner[:, 3:9], inner[:, -9:-3]], axis=1).mean(axis=1) > 0.5
+    edge = np.maximum(inner[:, 3:9].mean(axis=1), inner[:, -9:-3].mean(axis=1)) > 0.5
     edge[:HEADER_PX] = False
-    start, stop = _longest_run(edge)
+    edge[-3:] = False  # the card's own border
+    start, stop = _span(edge, MIN_RUN_PX)
+    values = np.bincount(gray[top + start:top + stop, left + 2:right - 2].ravel(), minlength=256)
+    if stop - start >= MIN_PLAYER_PX and values[slice(*PLAYER_GREY)].max() > 0.6 * values.sum():
+        return Creative("no_video", None)
     if stop - start >= MIN_CREATIVE_PX:
+        if bottom - top - stop > LONGEST_FOOTER_PX:
+            stop = bottom - top - FOOTER_PX
         return Creative("ok", (left + 2, top + start, right - 2, top + stop))
     if bottom - top <= NOTICE_MAX_HEIGHT:
         return Creative("notice", None)

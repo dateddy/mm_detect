@@ -1,7 +1,8 @@
 method,seed,split,f1,auc,dedup_f1,dedup_auc
-meta_gbdt,0,temporal,0.7483,0.876,0.6503,0.7203
-meta_rf,0,temporal,0.7866,0.8815,0.689,0.7444
-page_name,0,temporal,0.7394,0.9133,0.6513,0.7687
-text_char,0,temporal,0.6178,0.8313,0.5778,0.7201
-text_word,0,temporal,0.7591,0.8297,0.6298,0.7136
-cpu_text_meta,0,temporal,0.6395,0.8869,0.5575,0.7559
+meta_gbdt,0,temporal,0.7485,0.8762,0.6503,0.7203
+meta_rf,0,temporal,0.7868,0.8816,0.689,0.7444
+page_name,0,temporal,0.7393,0.9134,0.6512,0.7687
+text_char,0,temporal,0.6177,0.8315,0.5778,0.7201
+text_word,0,temporal,0.7593,0.8298,0.6298,0.7136
+topic_only,0,temporal,0.5948,0.7628,0.5555,0.752
+cpu_text_meta,0,temporal,0.6394,0.8871,0.5575,0.7559

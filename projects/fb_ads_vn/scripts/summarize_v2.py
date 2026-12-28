@@ -9,7 +9,8 @@ Per method: the threshold is tuned on validation, metrics are averaged over fold
 and seeds. ``--combine name=a+b`` averages the members' scores after bringing each
 to zero mean and unit variance on validation; nothing is fitted on test, and there
 are no weights to tune. ``--reference`` is the method the others are compared with
-in a paired bootstrap over pages. The table goes to results_v2/ (no ad ids).
+in a paired bootstrap over pages. The tables go to results_v2/ (no ad ids);
+``*_by_topic.csv`` holds the AUC inside each topic, where knowing the topic is worth 0.5.
 """
 
 import argparse
@@ -23,9 +24,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT.parents[1]))
 
 from projects.fb_ads_vn.adapter.evaluation_v2 import (
-    METRICS, paired_bootstrap, score, text_weights, tune_threshold)
+    METRICS, paired_bootstrap, score, text_weights, topic_auc, tune_threshold)
 from projects.fb_ads_vn.adapter.score_store import ScoreStore
 from projects.fb_ads_vn.adapter.table_v2 import N_FOLDS, TEMPORAL, load_v2, split_rows
+from projects.fb_ads_vn.adapter.topics_v2 import assign_topics
 
 
 def as_logit(p_val, p_test):
@@ -108,10 +110,26 @@ def main():
                 summary.loc[name, f"{metric}_{part}"] = value
     summary = summary.sort_values("f1", ascending=False).round(4)
 
+    topics, by_topic = assign_topics(df).to_numpy(), []
+    for name in summary.index:
+        one = frames[name][0]
+        rows_ = one["row"].to_numpy()
+        frame = pd.DataFrame({"label": y[rows_], "page_id": df["page_id"].to_numpy()[rows_], "fold": one["fold"],
+                              "weight": one["weight"], "topic": topics[rows_], "text_key": keys[rows_],
+                              "p": one["p"], "reference": reference["p"]})
+        values = topic_auc(frame, "reference" if name != args.reference else None, n=args.bootstrap)
+        groups = frame.groupby("topic")
+        for column, count in (("ads", groups.size()), ("texts", groups["text_key"].nunique()),
+                              ("pages", groups["page_id"].nunique()), ("positive_rate", groups["label"].mean())):
+            values.insert(0, column, count)
+        by_topic.append(values.assign(method=name).reset_index())
+    by_topic = pd.concat(by_topic, ignore_index=True).set_index(["method", "topic"]).round(4)
+
     results = Path(args.results)
     results.mkdir(parents=True, exist_ok=True)
     table.round(4).to_csv(results / f"{args.split}_by_split.csv", index=False)
     summary.to_csv(results / f"{args.split}_summary.csv")
+    by_topic.to_csv(results / f"{args.split}_by_topic.csv")
 
     print(f"\nDifference to {args.reference} with 95% interval (pages resampled, first seed)")
     for name, r in summary.iterrows():
@@ -120,6 +138,8 @@ def main():
             line += "".join(f" | {m} {r[m + '_diff']:+.3f} [{r[m + '_low']:+.3f}, {r[m + '_high']:+.3f}]"
                             for m in ("f1", "auc", "dedup_f1", "dedup_auc"))
         print(line)
+    print("\nAUC inside each topic (within_topics: only ads of one topic are compared)")
+    print(by_topic["auc"].unstack("topic").loc[summary.index].round(3).to_string())
 
 
 if __name__ == "__main__":

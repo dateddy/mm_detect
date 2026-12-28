@@ -79,8 +79,16 @@ def delivery_features(df: pd.DataFrame) -> pd.DataFrame:
 
 def build_table(raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Clean raw Ad Library rows. Returns the table and counts of what was dropped."""
-    df = raw.dropna(subset=["misinformation"]).drop_duplicates("id").copy()
-    report = {"raw_rows": len(raw), "unlabelled_or_repeated_id": len(raw) - len(df)}
+    df = raw.dropna(subset=["misinformation"]).copy()
+    report = {"raw_rows": len(raw), "repaired_id": 0}
+    if "ad_snapshot_url" in df:
+        # A spreadsheet turned 1042 ids into "1,36168E+15", which matches no picture
+        # and makes different ads look the same. The snapshot address still has the id.
+        true_id = df["ad_snapshot_url"].str.extract(r"[?&]id=(\d+)")[0].fillna(df["id"])
+        report["repaired_id"] = int((true_id != df["id"]).sum())
+        df["id"] = true_id
+    df = df.drop_duplicates("id")
+    report["unlabelled_or_repeated_id"] = len(raw) - len(df)
     df["label"] = df["misinformation"].astype(int)
     df["page_name"] = df["page_name"].fillna("")
     for new, old in (("start", "ad_delivery_start_time"), ("stop", "ad_delivery_stop_time"),

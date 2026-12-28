@@ -20,6 +20,7 @@ sys.path.insert(0, str(PROJECT_ROOT.parents[1]))
 
 from projects.fb_ads_vn.adapter.score_store import ScoreStore
 from projects.fb_ads_vn.adapter.table_v2 import METADATA_FEATURES, N_FOLDS, TEMPORAL, load_v2, split_rows
+from projects.fb_ads_vn.adapter.topics_v2 import assign_topics
 
 SPLITS = [f"fold{k}" for k in range(N_FOLDS)] + [TEMPORAL]
 WORD = dict(ngram_range=(1, 2), max_features=60000)
@@ -43,7 +44,15 @@ def tabular(make):
     return fit
 
 
+def topic_only(df, train):
+    """Shortcut check: the share of misleading training ads in the ad's topic."""
+    topics, y = assign_topics(df), df["label"]
+    rate = y.iloc[train].groupby(topics.iloc[train]).mean()
+    return lambda rows: topics.iloc[rows].map(rate).fillna(y.iloc[train].mean()).to_numpy()
+
+
 EXPERTS = {
+    "topic_only": topic_only,
     "page_name": tfidf_lr("page_name", **CHAR),
     "text_word": tfidf_lr("text", **WORD),
     "text_char": tfidf_lr("text", **CHAR),

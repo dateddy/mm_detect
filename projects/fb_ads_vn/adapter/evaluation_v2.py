@@ -77,3 +77,63 @@ def paired_bootstrap(frame: pd.DataFrame, a: str, b: str, n: int = 1000, seed: i
     low, high = np.percentile(draws, [2.5, 97.5], axis=0)
     return {m: {"diff": float(point[j]), "low": float(low[j]), "high": float(high[j])}
             for j, m in enumerate(METRICS)}
+
+
+class _Pairs:
+    """Counts positive/negative pairs of one group in the right order, for any ad weights."""
+
+    def __init__(self, y, p):
+        self.y = y == 1
+        self.rank = np.unique(p, return_inverse=True)[1]
+
+    def count(self, w) -> tuple[float, float]:
+        positive = np.bincount(self.rank, w * self.y)
+        negative = np.bincount(self.rank, w * ~self.y)
+        below = np.cumsum(negative) - negative / 2  # a tie counts half
+        return float(positive @ below), float(positive.sum() * negative.sum())
+
+
+def topic_auc(frame: pd.DataFrame, reference: str | None = None, method: str = "p",
+              n: int = 1000, seed: int = 0) -> pd.DataFrame:
+    """AUC inside each topic, and over all topics when only ads of one topic are compared.
+
+    ``frame`` has label, page_id, fold, weight, topic and one score column per
+    method. Pairs are formed inside a fold and topic, then added up over folds, so
+    knowing the topic alone gives 0.5. Intervals resample pages within each fold.
+    """
+    rng = np.random.default_rng(seed)
+    columns = [method] + ([reference] if reference else [])
+    folds = []
+    for _, part in frame.groupby("fold"):
+        codes, pages = pd.factorize(part["page_id"])
+        groups = []
+        for topic, rows in part.groupby("topic").indices.items():
+            y = part["label"].to_numpy()[rows]
+            groups.append((topic, rows, [_Pairs(y, part[c].to_numpy()[rows]) for c in columns]))
+        folds.append((codes, len(pages), part["weight"].to_numpy(), groups))
+    topics = sorted(frame["topic"].unique()) + ["within_topics"]
+    where = {t: i for i, t in enumerate(topics)}
+    draws = np.empty((n + 1, 2, len(columns), len(topics)))
+    for i in range(n + 1):
+        good, total = np.zeros(draws.shape[1:]), np.zeros(draws.shape[1:])
+        for codes, n_pages, weight, groups in folds:
+            times = np.ones(len(codes)) if i == 0 else np.bincount(
+                rng.integers(0, n_pages, n_pages), minlength=n_pages)[codes].astype(float)
+            for view, w in enumerate((times, times * weight)):
+                for topic, rows, pairs in groups:
+                    for c, one in enumerate(pairs):
+                        right, count = one.count(w[rows])
+                        for slot in (where[topic], len(topics) - 1):
+                            good[view, c, slot] += right
+                            total[view, c, slot] += count
+        with np.errstate(invalid="ignore"):
+            draws[i] = good / total
+    out = pd.DataFrame(index=pd.Index(topics, name="topic"))
+    for view, name in enumerate(("auc", "dedup_auc")):
+        values = {name: draws[:, view, 0]}
+        if reference:
+            values[f"{name}_diff"] = draws[:, view, 0] - draws[:, view, 1]
+        for column, v in values.items():
+            out[column] = v[0]
+            out[f"{column}_low"], out[f"{column}_high"] = np.nanpercentile(v[1:], [2.5, 97.5], axis=0)
+    return out

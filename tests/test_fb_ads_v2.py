@@ -345,3 +345,89 @@ def test_scripts_from_raw_data_to_table(raw, tiny_models, tiny_vlm, tmp_path):
     summary = pd.read_csv(tmp_path / "results/folds_summary.csv", index_col="method")
     assert set(summary.index) == {"experts", "vlm_lora", "vlm_zero_shot", "vlm_zero_shot_page", "all"}
     assert summary.loc["experts", "seeds"] == 2 and summary.loc["all", "f1_low"] <= summary.loc["all", "f1_high"]
+
+
+def test_topic_auc_ignores_what_the_topic_alone_tells():
+    from sklearn.metrics import roc_auc_score
+    from projects.fb_ads_vn.adapter.evaluation_v2 import topic_auc
+
+    rng = np.random.default_rng(0)
+    n = 600
+    topic = rng.integers(0, 2, n)
+    label = (rng.random(n) < np.where(topic, 0.9, 0.2)).astype(int)
+    frame = pd.DataFrame({
+        "label": label, "page_id": rng.integers(0, 60, n), "fold": "fold0", "weight": 1.0,
+        "topic": np.where(topic, "a", "b"), "p": np.round(label + rng.normal(size=n), 1), "only_topic": topic})
+    table = topic_auc(frame, "only_topic", n=20)
+    a = frame[frame["topic"] == "a"]
+    assert table.loc["a", "auc"] == pytest.approx(roc_auc_score(a["label"], a["p"]))
+    assert roc_auc_score(label, topic) > 0.8
+    assert topic_auc(frame, method="only_topic", n=5).loc["within_topics", "auc"] == 0.5
+    assert table.loc["within_topics", "auc_diff_low"] > 0
+
+
+def test_topics_read_styled_and_broken_letters():
+    from projects.fb_ads_vn.adapter.topics_v2 import topic_of
+
+    assert topic_of("𝐓𝐫𝐢̣ 𝐧𝐚́𝐦 tận gốc") == "beauty_health"
+    assert topic_of("Hủy M,ỡ + Siết eo") == "beauty_health"
+    assert topic_of("Xem tiếp", "Ns-zhongj113") == "film_novel"
+    assert topic_of("XẢ_KHO 79k/ 3 lọ") == "shopping"
+    assert topic_of("Hello") == "other"
+
+
+def test_ladder_protocols_remove_the_overlap_they_name():
+    from projects.fb_ads_vn.adapter.splits_v2 import NearDuplicateIndex
+    from projects.fb_ads_vn.scripts.split_ladder import overlap, protocol_splits
+
+    rng = np.random.default_rng(0)
+    n = 800
+    text = rng.integers(0, 150, n)
+    words = [" ".join(rng.choice(list("abcdefghijklmnop"), 12)) for _ in range(150)]
+    df = pd.DataFrame({"label": rng.integers(0, 2, n), "page_id": rng.integers(0, 90, n).astype(str),
+                       "text_key": [words[t] for t in text],
+                       "start": pd.Timestamp("2026-01-01") + pd.to_timedelta(rng.integers(0, 90, n), "D")})
+    splits = protocol_splits(df, 0, NearDuplicateIndex(df["text_key"]))
+    for protocol, parts in splits.items():
+        for name, (train, val, test) in parts.items():
+            assert not set(train) & set(test) and not set(val) & set(test) and not set(train) & set(val)
+            seen = overlap(df, train, test)
+            if protocol in ("page", "page_exact", "page_near", "page_small", "time_near"):
+                assert seen["test_page_seen"] == 0
+            if protocol in ("page_exact", "page_near", "time_near"):
+                assert seen["test_text_seen"] == 0
+    for small, near in (("page_small", "page_near"), ("time_small", "time_near")):
+        for name in splits[small]:
+            y = df["label"].to_numpy()
+            assert np.bincount(y[splits[small][name][0]]).tolist() == np.bincount(y[splits[near][name][0]]).tolist()
+            assert (splits[small][name][2] == splits[near][name][2]).all()
+
+
+def test_ids_damaged_by_a_spreadsheet_are_repaired(raw):
+    damaged = raw.head(20).copy()
+    damaged["ad_snapshot_url"] = [f"https://x/render_ad/?id={9000 + i}&k=1" for i in range(20)]
+    damaged["id"] = ["1,36168E+15"] * 2 + [str(9000 + i) for i in range(2, 20)]
+    built, report = build_table(damaged)
+    assert report["repaired_id"] == 2 and {"9000", "9001"} <= set(built["id"])
+
+
+def _card(height, draw):
+    page = Image.new("RGB", (1920, 912), "white")
+    pen = ImageDraw.Draw(page)
+    pen.rectangle((782, 43, 1118, 43 + height), outline=(200, 200, 200))
+    draw(pen)
+    return page
+
+
+def test_crop_keeps_the_white_parts_of_a_picture():
+    def draw(pen):  # white on the right at the top, white everywhere at the bottom
+        pen.rectangle((783, 200, 1000, 300), fill="navy")
+        pen.rectangle((783, 300, 1117, 330), fill="navy")
+        pen.rectangle((900, 400, 1000, 500), fill="red")
+    status, box = locate_creative(_card(520, draw))
+    assert status == "ok" and box[1] == 200 and box[3] > 500
+
+
+def test_missing_video_is_not_a_picture():
+    status, box = locate_creative(_card(170, lambda pen: pen.rectangle((783, 120, 1117, 178), fill=(128, 128, 128))))
+    assert (status, box) == ("no_video", None)
