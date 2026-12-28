@@ -88,6 +88,7 @@ Bị ngắt thì chạy lại đúng lệnh cũ, phần đã xong được bỏ 
 
 ## 6. Còn mở
 
+0. Theo dat (2026-12-28): 3 người gán nhãn, có nhìn text, ảnh, tương tác, page và follower, cùng tiêu chí chung cho một số dạng bài. Vì vậy thông tin page là một phần của cách tạo nhãn, không thuần túy là đường tắt. Paper cần nói rõ: điểm cao từ tên page có thể phản ánh cách gán nhãn, và không chứng minh model hiểu nội dung. Tương tác và follower không có trong CSV, nên model thiếu một phần thông tin mà người gán đã dùng.
 1. Nhãn chưa có định nghĩa bằng văn bản. `configs/v2/vlm_prompt.txt` đang dùng định nghĩa tạm do Claude viết, ảnh hưởng trực tiếp tới VLM zero-shot.
 2. 84 text mang cả hai nhãn (đếm ở v1).
 3. Chọn ngưỡng khi tỷ lệ nhãn thay đổi theo thời gian.
