@@ -1,0 +1,10 @@
+# The kit's own style, so that `ruff check .` in your project does not report this file.
+line-length = 180
+target-version = "py39"
+
+[lint]
+select = ["E", "F", "W"]
+ignore = ["E702", "E731", "E741"]
+
+[format]
+exclude = ["*"]

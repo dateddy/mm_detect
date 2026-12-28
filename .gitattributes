@@ -1,0 +1,4 @@
+notes/decisions.md merge=union
+notes/debug.jsonl merge=union
+FAILURES.md merge=union
+.agentkit/scripts/** text eol=lf

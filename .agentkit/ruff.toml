@@ -1,0 +1,2 @@
+# agent-kit's own files are not part of this project's lint and format
+exclude = ["*"]

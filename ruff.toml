@@ -1,0 +1,4 @@
+# Luật tối thiểu để code hiện có vượt qua `vf`: chỉ bắt lỗi thật (cú pháp, tên chưa định nghĩa, so sánh sai).
+# Mở rộng dần khi dọn code, ví dụ thêm "F401" (import thừa) hoặc "I" (thứ tự import).
+[lint]
+select = ["E9", "F63", "F7", "F82"]

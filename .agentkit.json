@@ -1,0 +1,80 @@
+{
+  "_comment": "Copied to <repo>/.agentkit.json by install.py. Every key is optional; scripts fall back to these defaults. Keys starting with _ are comments.",
+
+  "git": {
+    "protected_branches": ["main", "master", "develop", "release/*"],
+    "_protected_commit": "ask = agent must get your yes (default) | allow = no question | block = always refuse",
+    "protected_commit": "ask",
+    "commit_types": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
+    "scopes": [],
+    "strict_scopes": false,
+    "subject_max": 72,
+    "body_wrap": 100,
+    "max_file_mb": 5
+  },
+
+  "notes": {
+    "dir": "notes",
+    "_commit_tasks": "false = notes/tasks/ (task notes + plans) is gitignored; decisions.md is committed",
+    "commit_tasks": false,
+    "max_decision_chars": 600,
+    "max_decision_lines": 10,
+    "_max_knowledge_facts": "nt brief prints every fact of notes/knowledge.md; above this many it warns to split the file by area",
+    "max_knowledge_facts": 20,
+    "base_branch": null
+  },
+
+  "context": {
+    "max_output_lines": 60,
+    "_ignore_dirs": "added to the built-in list (.git, node_modules, .venv, __pycache__, dist, build, wandb, mlruns, checkpoints …)",
+    "ignore_dirs": [],
+    "_zone_max_files": "rmap --zone prints at most this many zone files before '… +k more'",
+    "zone_max_files": 40
+  },
+
+  "verify": {
+    "_comment": "One block for every gate (scripts/verify.py). A stage is \"auto\" (run it when its tool is installed, otherwise SKIP with a note) | true (run it; a missing tool FAILs) | false or null (off). format, lint, typecheck and tests also take a command string, used as written. Which tool runs is not set here: ruff, pytest and diff-cover are the defaults. Set ruff_cmd, pytest_cmd or diff_cover_cmd (split on spaces, no quoting, e.g. \"uv run ruff\") only to run something else; a value other than the default counts as required.",
+    "format": false,
+    "lint": "auto",
+    "typecheck": "auto",
+    "tests": "auto",
+    "integrity": "auto",
+    "diff_cover": "auto",
+    "scope": "auto",
+    "_pytest_args": "extra pytest arguments, e.g. --cov=src ; the coverage report is always --cov --cov-report=xml:<coverage_xml>",
+    "pytest_args": "tests",
+    "coverage_xml": ".agentkit/coverage.xml",
+    "_fail_under": "minimum coverage (%) of the lines changed against the base branch",
+    "fail_under": 90,
+    "_scope_ignore": "globs the scope check never reports; null = built-in list (.agentkit/*, .agentkit.json, <notes.dir>/*, FAILURES.md, coverage files)",
+    "scope_ignore": null,
+    "_hook_stages": "stages the Stop hook runs (verify.py --hook); null = lint, tests, integrity, scope. Names: format, lint, typecheck, tests, integrity, diff-cover, scope",
+    "hook_stages": null,
+    "_push_stages": "stages pre-push runs (verify.py --push); null = all. verify.py --stages a,b overrides both",
+    "push_stages": null
+  },
+
+  "guards": {
+    "_comment": "Read by guard.py (PreToolUse guard-git.sh) and pre-push. git.protected_branches, git.protected_commit, notes.dir and notes.base_branch above are used too. The verify keys that used to live here (ruff, pytest, diff_cover, scope, *_cmd, fail_under, hook_stages, ...) moved to the verify block; the old names still work for one version and print a deprecation WARN.",
+    "_destructive": "ask | block | allow: what happens on git reset --hard, branch -D, clean -f, stash drop, checkout -- <path>, restore, push --delete, filter-branch, update-ref -d, reflog expire, gc --prune=now, force push to an unprotected branch, and on rm/mv/truncate/dd/sed -i whose target holds an unresolved variable. A force push to a protected branch is always blocked",
+    "destructive": "ask",
+    "_merge_convention": "free text shown in merge/push block messages, e.g. \"merge commit named feat(<scope>): merge X\"",
+    "merge_convention": null,
+    "_require_merge_commits": "pre-push: every first-parent commit pushed to a protected branch must be a merge commit",
+    "require_merge_commits": true,
+    "_verify_on_push": "pre-push also runs verify.py --push",
+    "verify_on_push": true
+  },
+
+  "fs": {
+    "_comment": "Files outside the repo, read by scripts/guard.py (PreToolUse guard-fs.sh for Edit/Write/NotebookEdit and guard-git.sh for Bash). The repo is the git work tree around the working directory plus every worktree that shares its .git. Patterns are globs ({tmp} = the OS scratch dir, ~ = home, ** crosses directories; a relative pattern is taken from the repo root). An explicit empty list [] means none; omit a key for its default",
+    "_outside_repo_write": "ask | block: what happens when the agent writes, edits or deletes a file outside the repo (Edit/Write tools, rm, mv, cp target, redirects > >> 2> &>, sed -i, tee ...) and the path is not in allow_write. The message shows the absolute path. AGENTKIT_HEADLESS=1 turns every ask into a block",
+    "outside_repo_write": "ask",
+    "_allow_write": "paths outside the repo that are always writable (scratch space and caches)",
+    "allow_write": ["/tmp/**", "~/.cache/**", "{tmp}/**"],
+    "_deny_read": "files no tool may read: a Bash command with any word naming one is blocked, and install.py --guards adds them as Read() rules to permissions.deny of the Claude Code settings (Claude Code applies a Read deny rule to Grep and Glob too, best effort)",
+    "deny_read": ["~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.gnupg/**", "**/.env", "**/.env.*", "**/*.pem", "**/id_rsa*"],
+    "_allow_read": "exceptions to deny_read (templates people commit on purpose); written as Read(!pattern) carve-outs, which Claude Code honours only for relative patterns",
+    "allow_read": ["**/.env.example", "**/.env.sample", "**/.env.template"]
+  }
+}
