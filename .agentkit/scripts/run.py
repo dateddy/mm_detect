@@ -76,6 +76,18 @@ def last_traceback(lines: list[str]) -> list[str]:
     return block
 
 
+def new_log(logdir: Path, name: str) -> Path:
+    """An empty log file of our own: subagents run side by side, and two of them can start the same command in one second."""
+    for n in range(1, 1000):
+        log = logdir / f"{name}{'' if n == 1 else f'-{n}'}.log"
+        try:
+            log.touch(exist_ok=False)
+            return log
+        except FileExistsError:
+            continue
+    return logdir / f"{name}-{os.getpid()}.log"
+
+
 def prune(logdir: Path) -> None:
     logs = sorted(logdir.glob("*.log"), key=lambda p: p.stat().st_mtime)
     for p in logs[:-KEEP_LOGS]:
@@ -105,7 +117,7 @@ def main() -> int:
     logdir.mkdir(parents=True, exist_ok=True)
     (logdir / ".gitignore").exists() or (logdir / ".gitignore").write_text("*\n")  # logs never get committed
     label = re.sub(r"[^A-Za-z0-9_-]+", "-", a.name or Path(cmd[0].split()[0]).name)[:30]
-    log = logdir / f"{label}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
+    log = new_log(logdir, f"{label}-{dt.datetime.now():%Y%m%d-%H%M%S}")
 
     t0 = time.time()
     try:
@@ -121,7 +133,7 @@ def main() -> int:
     log.write_text(raw, encoding="utf-8")
     prune(logdir)
     lines = clean(raw)
-    rel = log.relative_to(root) if log.is_relative_to(root) else log
+    rel = (log.relative_to(root) if log.is_relative_to(root) else log).as_posix()
 
     status = "OK" if code == 0 else "FAILED"
     print(f"$ {' '.join(cmd)}")

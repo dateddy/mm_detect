@@ -13,6 +13,7 @@ Plan file format (markdown; other headings and prose are allowed and ignored):
   # Plan: <goal>
   Constraints: <...>          Done when: <...>          Out of scope: <...>
   Decisions: D-3a7f, D-91c2   (optional; ids must exist in notes/decisions.md)
+  Assumptions: <...>          (optional; easy-to-reverse defaults the user should hear about)
   Base: feat/parent           (optional; the unmerged branch this one builds on: the scope check compares with it)
   ### Step 1: <step title>
   - Files: src/a.py, tests/test_a.py (new)
@@ -20,18 +21,28 @@ Plan file format (markdown; other headings and prose are allowed and ignored):
   - Tests: test_a_ok, test_a_empty      (written before the code: the definition of done)
   - Out of scope: <what must not be touched>
   - Verify: <command that proves the step>      (optional)
+  - Needs: 1, 2 | none                          (optional: the steps this one builds on; without it, every earlier step.
+                                                 wave.py runs steps at the same time when neither needs the other)
+  - Agent: haiku | sonnet | opus                (optional: the model of the subagent that does the step)
+  - Commit: feat(scope): subject                (optional: the commit subject wave.py uses)
+  Approvals: push:main, write:~/data/**         (optional, in the head: what the user allows in advance; accepting the plan
+                                                 approves push:|merge:|commit:<branch>, git:<command>, write:|delete:<path>)
 
 hook, PreToolUse:  a plan with steps that `check` BLOCKs is sent back to Claude (exit 2) before the user is asked to
                    accept it; WARNs are shown to the user. A plan without steps passes only with a `Lite: <reason>` line.
-hook, PostToolUse: the accepted plan is saved to .agentkit/state/accepted-plan.md for `plan.py apply`.
+hook, PostToolUse: the accepted plan is saved to .agentkit/state/accepted-plan.md for `plan.py apply`, and its Approvals
+                   are recorded. For AskUserQuestion: the options the user picked under the header "Approvals" are.
 
 Exit: 0 OK, 1 BLOCK, 2 WARN. hook: 0 pass, 2 sent back to Claude.
 """
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -41,9 +52,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
 
 OK, BLOCK, WARN = 0, 1, 2
-HEAD_FIELDS = ("Constraints", "Done when", "Out of scope", "Decisions", "Base")
-STEP_FIELDS = ("Files", "Contract", "Tests", "Out of scope", "Verify")
-OPTIONAL = ("Verify",)
+HEAD_FIELDS = ("Constraints", "Done when", "Out of scope", "Decisions", "Base", "Assumptions", "Approvals")
+STEP_FIELDS = ("Files", "Contract", "Tests", "Out of scope", "Verify", "Needs", "Agent", "Commit")
+OPTIONAL = ("Verify", "Needs", "Agent", "Commit")
+AGENTS = ("haiku", "sonnet", "opus", "fable", "inherit")
+SUBJECT = re.compile(r"^[a-z]+(\([^()\s]+\))?!?: \S.*$")
 STEP_LINE = re.compile(r"^###\s+Step\s+(\d+)\s*:\s*(.*)$")
 FIELD_LINE = re.compile(r"^(?:-\s+)?(" + "|".join(dict.fromkeys(HEAD_FIELDS + STEP_FIELDS)) + r"):\s*(.*)$")
 NEW_MARK = re.compile(r"\s*\((?:new|mới)\)\s*$", re.I)
@@ -52,9 +65,12 @@ MANUAL = re.compile(r"\b(manual(ly)?|visually|by hand|eyeball|thủ công|xem b�
 # template placeholders look like "<step title>" (contain a space); generics do not (List<int>) or follow a name (Map<string, number>)
 PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX)\b|\?\?\?|(?<![A-Za-z0-9])<[a-z][^<>\n]*\s[^<>\n]*>")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+REFUSAL = re.compile(r"(?<![\w/:.-])(no|not|don'?t|never|deny|denied|refuse|reject|cancel|skip|không|đừng|chưa|từ chối|huỷ|hủy)(?![\w/:.-])", re.I)
 LITE = re.compile(r"^[\s>*_-]*Lite[*_]*:[*_ \t]*([^\s<].*)$", re.M)
 MAX_STEPS_WARN = 8  # beyond this a plan is better split into separate tasks/branches
+MAX_STEPS_WAVES = 20  # the same for a plan with `Needs:`, whose steps go to subagents
 ACCEPTED = Path(".agentkit") / "state" / "accepted-plan.md"
+APPLIED = Path(".agentkit") / "state" / "applied.json"  # branch -> digest of each step when it was applied
 # must match keeping-notes/scripts/notes.py: D-<4 hex>, or an old sequential D-001
 DEC_HEADER = re.compile(r"^## (D-(?:[0-9a-f]{4}|\d{3,})) · ")
 DEC_ID = re.compile(r"\bD-(?:[0-9a-f]{4}|\d{3,})\b")
@@ -120,11 +136,13 @@ def parse(text: str) -> dict:
 
 
 def split_files(s: str) -> list[tuple[str, bool]]:
-    """[(path, marked new)] of a Files value: separated by commas or lines, backticks and a trailing (new) removed."""
+    """[(path, marked new)] of a Files value: separated by commas or lines, backticks and a trailing (new) removed.
+    One spelling per file (src\\a.py, ./src/a.py -> src/a.py): the scope check and the waves compare these paths."""
     out = []
     for part in re.split(r"[,\n]", s.replace("`", "")):
-        path = NEW_MARK.sub("", part).strip()
+        path = NEW_MARK.sub("", part).strip().replace("\\", "/")
         if path:
+            path = (posixpath.normpath(path) + "/" * path.endswith("/")).replace("//", "/")
             out.append((path, bool(NEW_MARK.search(part))))
     return out
 
@@ -144,24 +162,69 @@ def active_step(note_text: str) -> int:
     return last
 
 
-def planned_files(plan: Path, note: Path) -> tuple[list[str], str]:
-    """(files of steps 1..active, ""), or ([], why it cannot be told). Used by the scope stage of verify.py."""
+def ticked_steps(note_text: str) -> set[int]:
+    sec = note_text.replace("\r", "").partition("\n## Plan\n")[2].partition("\n## ")[0]
+    return {int(n) for n in re.findall(r"^- \[x\] (\d+)\.", sec, re.M)}
+
+
+def needs(steps: list[dict]) -> dict[int, set[int]]:
+    """Step number -> the steps it builds on: its `Needs:`, else every earlier step. Two steps that list the same file
+    (or a directory and a file in it) are never independent, whatever the plan says."""
+    def clash(a: str, b: str) -> bool:
+        a, b = a.rstrip("/").lower(), b.rstrip("/").lower()  # A.py and a.py are one file on Windows and macOS
+        return a == b or a.startswith(b + "/") or b.startswith(a + "/") or fnmatch.fnmatchcase(a, b) or fnmatch.fnmatchcase(b, a)
+
+    out: dict[int, set[int]] = {}
+    files = {s["n"]: [f for f, _ in split_files(s.get("Files", ""))] for s in steps}
+    for i, s in enumerate(steps):
+        before = [x["n"] for x in steps[:i]]
+        text = s.get("Needs", "")
+        need = {int(x) for x in re.findall(r"\d+", text)} & set(before) if text else set(before)
+        out[s["n"]] = need | {n for n in before if any(clash(a, b) for a in files[n] for b in files[s["n"]])}
+    return out
+
+
+def planned_files(plan: Path, note: Path, also: list[int] | None = None, every: bool = False) -> tuple[list[str], str]:
+    """(files of the steps 1..active, of the ticked ones and of `also`, ""), or ([], why it cannot be told). every: of all
+    steps. Used by the scope stage of verify.py; `also` holds the steps that subagents are working on."""
     if not plan.is_file():
         return [], f"no plan at {plan.as_posix()}. Accept a plan, then run pl apply."
     if not note.is_file():
         return [], f"no task note at {note.as_posix()}, so the active step is unknown. Run pl apply."
-    active = active_step(read(note))
+    text = read(note)
+    active = active_step(text)
     if not active:
         return [], f"task note {note.as_posix()} has no plan checklist. Run pl apply."
     steps = {s["n"]: s for s in parse(read(plan))["steps"]}
     files: list[str] = []
-    for n in range(1, active + 1):
+    for n in steps if every else sorted({*range(1, active + 1), *ticked_steps(text), *(also or [])}):
         if n not in steps:
             return [], f"step {n} not found in the plan"
         if "Files" not in steps[n]:
             return [], f'step {n} has no "Files" field'
         files += [f for f, _ in split_files(steps[n]["Files"]) if f not in files]
     return files, ""
+
+
+def planned_tests(plan: Path, note: Path, also: list[int] | None = None) -> dict[str, int]:
+    """Test name -> its step, for the steps 1..active, the ticked ones and `also`. Only what is a name counts (test_x,
+    TestX.test_y, tests/test_a.py::test_x): the field may also hold prose. A test that a later step names too is due with that
+    step. Used by the scope stage of verify.py."""
+    if not plan.is_file() or not note.is_file():
+        return {}
+    text = read(note)
+    due = {*range(1, active_step(text) + 1), *ticked_steps(text), *(also or [])}
+    out: dict[str, int] = {}
+    later: set[str] = set()
+    for s in parse(read(plan))["steps"]:
+        for part in re.split(r"[,;\n]", s.get("Tests", "")):
+            m = re.fullmatch(r"(?:\S*(?:::|\.))?([Tt]est_?\w+)(?:\(\))?(?:\s*\(new\))?", part.strip().strip("`- ").strip())
+            if m and not part.strip().strip("`").endswith(".py"):
+                if s["n"] in due:
+                    out.setdefault(m[1], s["n"])
+                else:
+                    later.add(m[1])
+    return {name: n for name, n in out.items() if name not in later}
 
 
 def base_line(plan: Path) -> str:
@@ -220,6 +283,19 @@ def deleted_on_branch(fp: str, r: Path) -> bool:
                                        "--", f":(literal){fp}"], r))
 
 
+def unnamed_parent(r: Path, steps: list[dict]) -> str:
+    """The unmerged branch this one was started from, when the scope check would take its files for files of this task."""
+    import verify  # it imports this module
+    cfg = ak.Cfg(r, warn=False)
+    branch, base = ak.current_branch(r), cfg.base_ref()
+    if not base or not branch or cfg.is_protected(branch):
+        return ""
+    ignore = verify.default_ignores(cfg, str(cfg.verify("coverage_xml", ".agentkit/coverage.xml")))
+    planned = [f for s in steps for f, _ in split_files(s.get("Files", ""))]
+    bad = [f for f in ak.git_lines(["diff", "--name-only", f"{base}...HEAD"], r) if not verify.ignored(f, ignore) and not verify.in_plan(f, planned)]
+    return verify.stacked_on(r, branch, base, bad) if bad else ""
+
+
 def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     """(BLOCK messages, WARN messages, parsed plan)."""
     plan = parse(text)
@@ -240,10 +316,18 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     base = head.get("Base", "").strip().strip("`")
     if base and all(ak.git(["rev-parse", "--verify", "-q", f"{x}^{{commit}}"], r)[0] for x in (base, f"origin/{base}")):
         warns.append(f"Base: '{base}' is not a branch here — the scope check will compare with the base branch")
+    parent = "" if base else unnamed_parent(r, steps)
+    if parent:
+        warns.append(f"this branch starts from {parent}, which is not merged yet, and the scope check would count its files as yours — "
+                     f"add the line `Base: {parent}` under `# Plan:`")
     if not steps:
         errs.append("no steps ('### Step 1: <title>')")
-    if len(steps) > MAX_STEPS_WARN:
+    if len(steps) > (MAX_STEPS_WAVES if any(s.get("Needs") for s in steps) else MAX_STEPS_WARN):
         warns.append(f"{len(steps)} steps — consider splitting into smaller tasks/branches")
+    for item in re.split(r",\s*|\n", head.get("Approvals", "")):
+        if item.strip() and not NO_TESTS.fullmatch(item.strip()) and not grant_re().search(item):
+            warns.append(f"Approvals: '{item.strip()[:60]}' is not understood, so nothing is approved by it — "
+                         "use push:<branch>, merge:<branch>, commit:<branch>, git:<command>, write:<path> or delete:<path>")
     spots = [("goal", plan["goal"]), *head.items()]
     made: set[str] = set()  # files an earlier step creates
     for i, s in enumerate(steps, 1):
@@ -255,9 +339,22 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
         errs += [f"{tag}: missing '{f}:'" for f in STEP_FIELDS if f not in OPTIONAL and not s.get(f)]
         if NO_TESTS.fullmatch(s.get("Tests", "")):
             warns.append(f"{tag}: no tests — name the tests that define done, or say in Contract why none apply")
+        need = s.get("Needs", "")
+        if need and not NO_TESTS.fullmatch(need):
+            nums = [int(x) for x in re.findall(r"\d+", need)]
+            if not nums or any(not 0 < x < i for x in nums):
+                errs.append(f"{tag}: Needs: '{need[:40]}' must be 'none' or numbers of earlier steps")
+        if s.get("Agent") and s["Agent"].strip().lower() not in AGENTS:
+            errs.append(f"{tag}: Agent: '{s['Agent'][:30]}' must be one of {', '.join(AGENTS)}")
+        if s.get("Commit") and not SUBJECT.match(s["Commit"]):
+            errs.append(f"{tag}: Commit: must be a Conventional Commit subject, e.g. feat(search): add a cache")
         files = split_files(s.get("Files", ""))
         for fp, new in files:
-            if any(c in fp for c in "*?"):
+            if fp.startswith(("/", "../", "~")) or fp == ".." or re.match(r"[A-Za-z]:", fp):
+                errs.append(f"{tag}: '{fp}' is not in the repository — Files: takes paths relative to its root")
+            elif not fp.strip("*./"):
+                errs.append(f"{tag}: '{fp}' is the whole repository, so the scope check would check nothing — list the files")
+            elif any(c in fp for c in "*?"):
                 warns.append(f"{tag}: glob '{fp}' — list concrete files so the executor does not search")
             elif not new and fp not in made and not (r / fp).exists() and not deleted_on_branch(fp, r):
                 errs.append(f"{tag}: '{fp}' does not exist — fix the path or mark it '(new)'")
@@ -288,6 +385,30 @@ def check_plan(path: Path, r: Path) -> tuple[int, dict | None]:
 
 
 # ---------------------------------------------------------------- commands
+def grant_re() -> re.Pattern:
+    import guard  # only the approvals need it
+    return guard.GRANT_RE
+
+
+def digest(step: dict) -> str:
+    """What a step asks for, without its number: a step that keeps its digest keeps its tick."""
+    text = "\x1f".join(" ".join(str(step.get(k, "")).split()) for k in ("title", *STEP_FIELDS) if k != "Needs")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def load_json(p: Path) -> dict:
+    try:
+        return as_dict(json.loads(read(p)))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(p: Path, text: str) -> None:
+    if not (p.parent / ".gitignore").exists():
+        write(p.parent / ".gitignore", "*\n")
+    write(p, text)
+
+
 def template(goal: str = "", steps: int = 1) -> str:
     out = [f"# Plan: {goal or '<one-line outcome>'}", "Constraints: <what must not change / required tech>",
            "Done when: <observable result for the whole task>", "Out of scope: <deferred work>", ""]
@@ -296,7 +417,8 @@ def template(goal: str = "", steps: int = 1) -> str:
                 "- Contract: <signatures, input/output, invariants>",
                 "- Tests: <test_name>, <test_name>",
                 "- Out of scope: <what must not be touched>",
-                "- Verify: <command, e.g. python -m pytest tests/test_x.py -q>", ""]
+                "- Verify: <command, e.g. python -m pytest tests/test_x.py -q>",
+                "- Needs: none" if i == 1 else f"- Needs: {i - 1}", ""]
     return "\n".join(out).rstrip()
 
 
@@ -347,16 +469,33 @@ def cmd_apply(a, r):
         print(f"plan saved to {rel(dst, r)}")
     # the same layout in the kit (scripts/ next to skills/) and in a project (.agentkit/scripts, .agentkit/skills)
     notes = Path(__file__).resolve().parents[1] / "skills" / "keeping-notes" / "scripts" / "notes.py"
+    branch = ak.current_branch(r)
+    # a step that did not change keeps its tick, whatever its number is now
+    applied, note = load_json(r / APPLIED), notes_dir(r) / "tasks" / f"{ak.slug(branch)}.md"
+    old = applied.get(branch) or []
+    done = [old[n - 1] for n in sorted(ticked_steps(read(note) if note.is_file() else "")) if n <= len(old)]
+    kept = []
+    for s in plan["steps"]:
+        if digest(s) in done:  # once per tick: a second step with the same text is new work
+            done.remove(digest(s))
+            kept.append(s["n"])
     args = ["task", "--goal", plan["goal"], "--reset-plan"]
     for s in plan["steps"]:
         args += ["--plan", s["title"]]
-    args += ["--next", f"step 1: {plan['steps'][0]['title']} (plan.py step 1)"]
+    for n in kept:
+        args += ["--check", str(n)]
+    first = next((s for s in plan["steps"] if s["n"] not in kept), None)
+    args += ["--next", f"step {first['n']}: {first['title']} (plan.py step {first['n']})" if first else "every step is done: vf"]
     if not notes.exists():
         print(f"BLOCK: {notes} not found; run install.py again")
         return BLOCK
     p = subprocess.run([sys.executable, str(notes), *args], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", env=ak.CHILD_ENV, cwd=r)
     print(p.stdout.strip() or p.stderr.strip())
+    if kept:
+        print(f"unchanged and already done: step {', '.join(map(str, kept))}")
+    if p.returncode == 0:
+        write_state(r / APPLIED, json.dumps({**applied, branch: [digest(s) for s in plan["steps"]]}, indent=1) + "\n")
     return code if p.returncode == 0 else p.returncode
 
 
@@ -411,17 +550,48 @@ def hook_pre(text: str, r: Path) -> int:
     return OK
 
 
-def hook_post(text: str, r: Path) -> int:
+def hook_answers(data: dict, r: Path) -> int:
+    """AskUserQuestion: record the options the user picked under the header "Approvals". Only labels that the question
+    offered count, so free text ("not push:main") approves nothing."""
+    src, out = as_dict(data.get("tool_input")), as_dict(data.get("tool_response"))
+    answers = as_dict(out.get("answers")) or as_dict(src.get("answers"))
+    picked = []
+    for q in src.get("questions") or out.get("questions") or []:
+        q = as_dict(q)
+        if str(q.get("header", "")).strip().lower() not in ("approvals", "approval"):
+            continue
+        answer = answers.get(q.get("question"))
+        text = ", ".join(map(str, answer)) if isinstance(answer, list) else str(answer or "")
+        for o in q.get("options") or []:
+            label = str(as_dict(o).get("label", ""))
+            if grant_re().match(label) and not REFUSAL.search(label) and re.search(rf"(?:^|,\s*){re.escape(label)}(?=,|$)", text):
+                picked.append(label.split()[0])
+    return tell_grants(picked, data, r)
+
+
+def tell_grants(picked: list[str], data: dict, r: Path) -> int:
+    if picked:
+        import guard
+        got = guard.add_grants(r.as_posix(), str(data.get("session_id") or ""), ", ".join(picked))
+        context(f"agent-kit: the user approved for this session (24 h): {', '.join(got)}. The guards will not ask about these.")
+    return OK
+
+
+def context(text: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}, ensure_ascii=False))
+
+
+def hook_post(text: str, r: Path, data: dict) -> int:
     acc = r / ACCEPTED
     if not parse(text)["steps"]:  # a Lite plan needs no file; an older accepted plan must not outlive it
         acc.unlink(missing_ok=True)
         return OK
-    if not (acc.parent / ".gitignore").exists():
-        write(acc.parent / ".gitignore", "*\n")
-    write(acc, text.replace("\r", "").rstrip("\n") + "\n")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
-          f"agent-kit saved the accepted plan to {ACCEPTED.as_posix()}. Before editing any code: create the task branch "
-          "(git switch -c feat/short-name) unless you are on it, then run pl apply, then pl step 1."}}))
+    write_state(acc, text.replace("\r", "").rstrip("\n") + "\n")
+    import guard
+    got = guard.add_grants(r.as_posix(), str(data.get("session_id") or ""), parse(text)["head"].get("Approvals", ""))
+    context(f"agent-kit saved the accepted plan to {ACCEPTED.as_posix()}. Before editing any code: create the task branch "
+            "(git switch -c feat/short-name) unless you are on it, then run pl apply, then `wv next` (subagents do the steps) "
+            "or pl step 1 (you do them)." + (f" Approved by the user: {', '.join(got)}." if got else ""))
     return OK
 
 
@@ -431,7 +601,8 @@ def cmd_hook(a, r):
         data = as_dict(json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}"))
     except ValueError:
         return OK
-    if data.get("tool_name") != "ExitPlanMode":
+    asked = data.get("tool_name") == "AskUserQuestion" and data.get("hook_event_name") == "PostToolUse"
+    if data.get("tool_name") != "ExitPlanMode" and not asked:
         return OK
     cwd = data.get("cwd")
     if isinstance(cwd, str) and cwd and Path(ak.native_path(cwd)).is_dir():
@@ -439,10 +610,12 @@ def cmd_hook(a, r):
     r = ak.repo_root()
     if r is None:  # not a repository: no branch, no scope check, nothing to enforce
         return OK
+    if asked:
+        return hook_answers(data, r)
     tool_in, tool_out = as_dict(data.get("tool_input")), as_dict(data.get("tool_response"))
     if data.get("hook_event_name") == "PostToolUse":
         text = hook_plan(tool_out, "filePath") or hook_plan(tool_in, "planFilePath")
-        return hook_post(text, r) if text else OK
+        return hook_post(text, r, data) if text else OK
     text = hook_plan(tool_in, "planFilePath")
     return hook_pre(text, r) if text else OK
 
@@ -456,7 +629,7 @@ def main() -> int:
     s = sp.add_parser("check"); s.add_argument("file", nargs="?")
     s = sp.add_parser("apply"); s.add_argument("file", nargs="?")
     s = sp.add_parser("step"); s.add_argument("n", type=int); s.add_argument("file", nargs="?")
-    sp.add_parser("hook", help="Claude Code PreToolUse/PostToolUse hook for ExitPlanMode")
+    sp.add_parser("hook", help="Claude Code hook for ExitPlanMode and AskUserQuestion")
     a = ap.parse_args()
     return {"template": cmd_template, "path": cmd_path, "check": cmd_check, "apply": cmd_apply, "step": cmd_step,
             "hook": cmd_hook}[a.cmd](a, root())

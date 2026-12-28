@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# plan-hook.sh - Claude Code hook for the ExitPlanMode tool: thin wrapper for `plan.py hook` (JSON on stdin).
+# plan-hook.sh - Claude Code hook for ExitPlanMode and AskUserQuestion: thin wrapper for `plan.py hook` (JSON on stdin).
 #   check (PreToolUse):  a plan that `pl check` blocks goes back to Claude before the user is asked to accept it
-#   save  (PostToolUse): the accepted plan is kept in .agentkit/state/ for `pl apply`
+#   save  (PostToolUse): the accepted plan is kept in .agentkit/state/ for `pl apply`; its Approvals are recorded
+#   answers (PostToolUse of AskUserQuestion): the options picked under the header "Approvals" are recorded for the guards
 # The mode is read from the JSON; the argument only keeps the two settings entries apart.
 #
 # Exit-code convention (Claude Code hook): 0 = pass; 2 = stderr is fed back to Claude (PreToolUse: the plan is not shown).

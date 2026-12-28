@@ -51,9 +51,10 @@ def load_cfg(root: Path) -> dict:
     f = root / ".agentkit.json"
     if f.exists():
         try:
-            user = json.loads(f.read_text(encoding="utf-8")).get("git", {})
-            cfg.update({k: v for k, v in user.items() if not k.startswith("_") and k in DEFAULTS})
-        except json.JSONDecodeError as e:
+            data = json.loads(f.read_text(encoding="utf-8-sig"))  # an editor on Windows may have added a BOM
+            user = data.get("git") if isinstance(data, dict) else None
+            cfg.update({k: v for k, v in (user or {}).items() if k in DEFAULTS and v is not None})
+        except ValueError as e:
             print(f"WARN: .agentkit.json is invalid JSON ({e}); using defaults")
     return cfg
 
@@ -79,12 +80,9 @@ def changed_paths(staged: bool) -> list[str]:
 
 
 # ---------------------------------------------------------------- kit-managed files
-KIT_MANAGED = ("notes/", ".agentkit/")
-
-
 def kit_managed(p: str) -> bool:
-    """Files the kit writes itself; scan ignores them."""
-    return p.startswith(KIT_MANAGED) or p == ".agentkit.json"
+    """The installed scripts; scan ignores them. The notes and .agentkit.json are written by hand and committed, so they count."""
+    return p.startswith(".agentkit/")
 
 
 # ---------------------------------------------------------------- lint-msg
@@ -154,30 +152,57 @@ def cmd_lint_msg(a, cfg):
 
 # ---------------------------------------------------------------- scan
 SECRET_PATTERNS = [
-    ("private key", re.compile(r"-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY")),
+    ("private key", re.compile(r"-----BEGIN (RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY")),
     ("AWS access key", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}")),
+    ("GitLab token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
+    ("Stripe key", re.compile(r"\b[rs]k_live_[A-Za-z0-9]{20,}")),
+    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36,}\b|:_authToken\s*=\s*[A-Za-z0-9_-]{12,}")),
     ("OpenAI/Anthropic key", re.compile(r"\bsk-(ant-)?[A-Za-z0-9_-]{20,}\b")),
     ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
+    ("Slack token", re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}\b|\bxapp-[A-Za-z0-9-]{20,}|hooks\.slack\.com/services/\w+/\w+/\w+")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
     ("hardcoded credential", re.compile(
-        r"(?i)\b(api[_-]?key|secret|passw(or)?d|token|access[_-]?key)\b\s*[:=]\s*['\"][^'\"\s]{12,}['\"]")),
+        r"(?i)(?<![a-z0-9])(api[_-]?key|secret([_-]?key)?|passw(or)?d|token|access[_-]?key)['\"]?\s*(:\s*\w+\s*)?[:=]\s*['\"][^'\"\s]{12,}['\"]")),
     ("connection string w/ password", re.compile(r"\b[a-z+]+://[^/\s:@]+:[^/\s@]{4,}@")),
 ]
 # Judged on the matched value only: a getenv()/os.environ call on the same line exempts nothing, since a key passed as
 # its default value is still committed.
-PLACEHOLDER = re.compile(r"(?i)(xxx|your[_-]|example|changeme|<[^>]*>|\$\{)")
+PLACEHOLDER = re.compile(r"(?i)(xxx|your[_-]|example|changeme|dummy|fake|not-a-real|<[^>]*>|\$\{)")
 BAD_FILES = [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "*.p12", "*.pfx", "credentials.json",
-             "service-account*.json", "*.sqlite", "*.db"]
-ALLOW_FILES = [".env.example", ".env.sample", ".env.template"]
+             "service-account*.json", "*.sqlite", "*.db", "*.env", "*.jks", "*.keystore"]
+ALLOW_FILES = [".env.example", ".env.sample", ".env.template", "example.env", "sample.env", "template.env"]
 
 
 def secret_hits(text: str) -> list[tuple[str, str]]:
     """(label, matched value) for every secret-pattern match whose value is not itself a placeholder."""
     return [(label, mt.group(0)) for label, rx in SECRET_PATTERNS for mt in rx.finditer(text)
             if not PLACEHOLDER.search(mt.group(0))]
+
+
+def blob_size(path: str) -> int:
+    """Size of the staged version, which is what the commit takes; the file on disk may be gone or shorter by now."""
+    out = git("cat-file", "-s", f":{path}").stdout.strip()
+    return int(out) if out.isdigit() else 0
+
+
+def added_lines(staged: bool) -> list[tuple[str, str]]:
+    """(file, added line) of the diff. The options pin its format: a user's diff.noprefix, an external diff tool or a `-diff`
+    attribute would otherwise hide lines, and a name with other letters than ASCII would come quoted."""
+    diff = git("-c", "core.quotepath=false", "diff", "--no-color", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
+               "--dst-prefix=b/", *(["--cached"] if staged else [])).stdout
+    out, cur, header = [], "", False
+    for l in diff.split("\n"):
+        if l.startswith("diff --git "):
+            header = True
+        elif l.startswith("@@"):
+            header = False
+        elif header and l.startswith("+++ "):
+            cur = re.sub(r'^"?b/|"?\t?$', "", l[4:])
+        elif not header and l.startswith("+"):
+            out.append((cur, l[1:]))
+    return out
 
 
 def cmd_scan(a, cfg):
@@ -190,19 +215,14 @@ def cmd_scan(a, cfg):
         base = os.path.basename(p)
         if any(fnmatch.fnmatch(base, g) for g in BAD_FILES) and base not in ALLOW_FILES:
             findings.append(f"{p}: sensitive file type — add to .gitignore and unstage")
-        fp = root / p
-        if fp.is_file():
-            mb = fp.stat().st_size / 1_048_576
+        size = blob_size(p) if a.staged else (root / p).stat().st_size if (root / p).is_file() else 0
+        if size:
+            mb = size / 1_048_576
             if mb > cfg["max_file_mb"]:
                 findings.append(f"{p}: {mb:.1f} MB > {cfg['max_file_mb']} MB — use Git LFS/DVC or ignore it")
-    diff = git("diff", "--no-color", "-U0", *(["--cached"] if a.staged else [])).stdout
-    cur = None
-    for l in diff.splitlines():
-        if l.startswith("+++ b/"):
-            cur = l[6:]
-        elif l.startswith("+") and not l.startswith("+++") and cur and not kit_managed(cur):
-            for label, value in secret_hits(l):
-                findings.append(f"{cur}: possible {label}: {value[:12]}…")
+    for name, text in added_lines(a.staged):
+        if not kit_managed(name):
+            findings += [f"{name}: possible {label}: {value[:12]}…" for label, value in secret_hits(text)]
     if not a.staged:
         for p in [p for xy, p in status_entries() if xy == "??" and not kit_managed(p)]:
             fp = root / p

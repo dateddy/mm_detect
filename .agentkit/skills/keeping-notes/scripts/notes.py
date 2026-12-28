@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
 import secrets
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 OK, BLOCK, WARN = 0, 1, 2
@@ -61,9 +63,10 @@ def load_cfg(r: Path) -> dict:
     f = r / ".agentkit.json"
     if f.exists():
         try:
-            cfg.update({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).get("notes", {}).items()
-                        if not k.startswith("_")})
-        except json.JSONDecodeError as e:
+            data = json.loads(f.read_text(encoding="utf-8-sig"))  # an editor on Windows may have added a BOM
+            user = data.get("notes") if isinstance(data, dict) else None
+            cfg.update({k: v for k, v in (user or {}).items() if k in DEFAULTS and v is not None})
+        except ValueError as e:
             print(f"WARN: .agentkit.json invalid ({e}); using defaults")
     return cfg
 
@@ -80,8 +83,24 @@ def today() -> str:
     return dt.date.today().isoformat()
 
 
+def write(p: Path, text: str) -> None:
+    """LF on every OS (Path.write_text has no newline argument before Python 3.10)."""
+    p.write_bytes(text.encode("utf-8"))
+
+
+def one_line(text: str | None) -> str | None:
+    """The note is read line by line: a line break in a value could look like another field or a ticked step."""
+    return " ".join(text.split()) if text else text
+
+
 def slug(branch: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", branch.replace("/", "--")).strip("-")
+    """The file name of a branch's note. Must match slug() in scripts/akcore.py, which says why there is a hash."""
+    branch = unicodedata.normalize("NFC", branch)  # macOS may spell an accent as two characters
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", branch.replace("/", "--")).strip("-")
+    if branch.isascii():
+        return s
+    digest = hashlib.sha256(branch.encode("utf-8", "replace")).hexdigest()[:8]
+    return f"{s}-{digest}".lstrip("-")
 
 
 # ---------------------------------------------------------------- task note model
@@ -138,16 +157,18 @@ def load_note(base: Path, branch: str) -> Note | None:
 
 def all_notes(base: Path) -> list[Note]:
     """Every task note, by file name. tasks/ also holds the plans (<branch>.plan.md), which are not notes, and may hold a
-    `.md` without a branch that `sync` wrote up to 0.6.0 because it took the plans for notes."""
+    `.md` without a branch that `sync` wrote up to 0.6.0 because it took the plans for notes. A note under another name than
+    its branch's (the accented branches up to 0.7.0) counts only while the right file is missing: `sync` would save it over that."""
     files = sorted(p for p in (base / "tasks").glob("*.md") if not p.name.endswith(".plan.md"))
-    return [n for n in (Note.parse(p.read_text(encoding="utf-8")) for p in files) if n.branch]
+    notes = [(p, Note.parse(p.read_text(encoding="utf-8"))) for p in files]
+    return [n for p, n in notes if n.branch and (p.name == task_path(base, n.branch).name or not task_path(base, n.branch).exists())]
 
 
 def save_note(base: Path, n: Note) -> None:
     n.updated = now()
     p = task_path(base, n.branch)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(n.render(), encoding="utf-8")
+    write(p, n.render())
 
 
 def resolve_branch(arg: str | None) -> str | None:
@@ -193,13 +214,13 @@ def cmd_init(a, r, cfg, base):
     (base / "tasks").mkdir(parents=True, exist_ok=True)
     dec = base / "decisions.md"
     if not dec.exists():
-        dec.write_text(DEC_HEAD, encoding="utf-8")
-    msg = [f"OK: {base.relative_to(r)}/ ready"]
+        write(dec, DEC_HEAD)
+    msg = [f"OK: {base.relative_to(r).as_posix()}/ ready"]
     if not cfg["commit_tasks"]:
         gi, rule = r / ".gitignore", f"/{base.relative_to(r).as_posix()}/tasks/"
         lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
         if rule not in lines:
-            gi.write_text("\n".join(lines + ["# agent task notes (personal)", rule]) + "\n", encoding="utf-8")
+            write(gi, "\n".join(lines + ["# agent task notes (personal)", rule]) + "\n")
             msg.append(f"added `{rule}` to .gitignore (decisions.md stays committed)")
     print("\n".join(msg))
     return OK
@@ -210,6 +231,8 @@ def cmd_task(a, r, cfg, base):
     if not b:
         return BLOCK
     n = load_note(base, b)
+    a.goal, a.done, a.next = one_line(a.goal), one_line(a.done), one_line(a.next)
+    a.plan = [one_line(s) for s in a.plan or []]
     changed = any([a.goal, a.plan, a.check, a.done, a.next, a.files, a.status, a.reset_plan])
     if n is None:
         if not a.goal:
@@ -244,7 +267,7 @@ def cmd_task(a, r, cfg, base):
     save_note(base, n)
     for w in warns:
         print("WARN:", w)
-    print(f"OK: {task_path(base, b).relative_to(r)}  plan {n.progress()}  next: {n.next or '-'}")
+    print(f"OK: {task_path(base, b).relative_to(r).as_posix()}  plan {n.progress()}  next: {n.next or '-'}")
     return WARN if warns else OK
 
 
@@ -307,7 +330,8 @@ def cmd_decide(a, r, cfg, base):
     dec = base / "decisions.md"
     entries = parse_decisions(dec)
     topic = re.sub(r"[^a-z0-9._-]+", "-", a.topic.lower()).strip("-")
-    body = [l.rstrip() for l in a.text.strip().splitlines() if l.strip()]
+    # a line that would read as the start of another entry, or as its Supersedes line, is only text here
+    body = [re.sub(r"^(?=## |Supersedes: )", "  ", l.rstrip()) for l in a.text.strip().splitlines() if l.strip()]
     if a.why:
         body.append("Why: " + " ".join(a.why.split()))
     text = "\n".join(body)
@@ -336,8 +360,8 @@ def cmd_decide(a, r, cfg, base):
         entry.append(f"Supersedes: {a.supersedes}")
     if not dec.exists():
         dec.parent.mkdir(parents=True, exist_ok=True)
-        dec.write_text(DEC_HEAD, encoding="utf-8")
-    with dec.open("a", encoding="utf-8") as f:
+        write(dec, DEC_HEAD)
+    with dec.open("a", encoding="utf-8", newline="\n") as f:
         f.write("\n" + "\n".join(entry) + "\n")
     for w in warns:
         print("WARN:", w)

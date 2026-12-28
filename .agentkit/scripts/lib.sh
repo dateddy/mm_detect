@@ -77,11 +77,6 @@ base_ref() {
   elif git rev-parse --verify -q "origin/$b" >/dev/null; then echo "origin/$b"; fi
 }
 
-# slug <branch>: must match slug() in skills/keeping-notes/scripts/notes.py
-slug() {
-  printf '%s' "$1" | sed -E 's#/#--#g; s#[^A-Za-z0-9._-]+#-#g; s#^-+##; s#-+$##'
-}
-
 notes_dir() {
   local d
   d=$(cfg notes.dir notes)

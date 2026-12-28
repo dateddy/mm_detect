@@ -8,6 +8,7 @@
   verify.py --edit [FILE]   PostToolUse hook: ruff check --fix + ruff format on that one file (FILE, or JSON on stdin)
   verify.py --stages a,b    only these stages (alias --only; names: format lint typecheck tests integrity diff-cover scope)
   verify.py --affected      tests: only those in the blast radius of the changed files (skips diff-cover)
+  verify.py --since REV     integrity: judge the test changes since REV instead of HEAD (wave.py: since the wave began)
   verify.py --detect        print the command each stage would run, and why
   verify.py --print-migrated-config   print the `verify` block equal to the current config (JSON, to paste; writes nothing)
 
@@ -17,8 +18,10 @@ broken falls back to `python -m unittest discover` when it has unittest.TestCase
 --hook: 0 pass, 2 fail (exit 2 stops Claude from finishing and feeds stderr back; exit 1 would not block). It blocks
 only on what the agent can fix alone; a plan saved but not applied (no task note) is a SKIP. If the hook JSON on stdin
 has "stop_hook_active": true (Claude is already continuing because of a Stop hook) it never exits 2: it prints the
-summary and exits 0, so a stop is blocked at most once per chain. A tree with nothing changed against the base branch
-exits 0 at once. --edit: 0, or 2 when ruff left problems or is missing. All output goes to stderr; the VERDICT line
+summary and exits 0, so a stop is blocked at most once per chain. It also exits 0 at once when nothing changed against
+the base branch, when nothing changed since its last PASS, and while subagents are still working on the tree. A finding
+it has blocked on before is reported but does not block again (.agentkit/state/stop.json; a PASS clears it).
+--edit: 0, or 2 when ruff left problems or is missing. All output goes to stderr; the VERDICT line
 is the result. Full logs: .agentkit/logs/verify-<stage>.log.
 
 Config (.agentkit.json, block `verify`): <stage>: "auto" | "<command>" | false, plus ruff_cmd, pytest_cmd, pytest_args,
@@ -33,6 +36,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import os
@@ -43,12 +47,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
-from plan import base_line, planned_files  # noqa: E402
+from guard import running_steps  # noqa: E402
+from plan import base_line, load_json, planned_files, planned_tests, write_state  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ALL_STAGES = ("format", "lint", "typecheck", "tests", "integrity", "diff-cover", "scope")
 PROJECT_STAGES = ("lint", "typecheck", "tests")  # formatting alone verifies nothing
 NO_AFFECTED = "no affected tests"
+NOT_NARROWED = "the test command cannot be narrowed to affected tests"
 HOOK_DEFAULT = ("lint", "tests", "integrity", "scope")
 QUIET = {"format", "typecheck", "integrity"}  # a SKIP row of these is not printed (the 0.5.0 summary had four rows)
 KEY = {"diff-cover": "diff_cover"}
@@ -57,8 +63,16 @@ HEAD_FIRST = {"format", "lint", "typecheck"}  # the useful part of these tools' 
 MAX_LINES = 15
 STOP_RE = re.compile(r'"stop_hook_active"\s*:\s*true')
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.[jt]sx?$")
-SKIP_RE = re.compile(r"(pytest\.mark\.(skip|xfail)|@unittest\.skip|\b(it|test|describe)\.(skip|todo)\(|"
-                     r"\bxit\(|\bxdescribe\(|t\.Skip\(|#\[ignore\]|pytest\.skip\()")
+SKIP_RE = re.compile(r"""pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail|importorskip)\(|unittest\.(skip|expectedFailure)|\bSkipTest\b|\.skipTest\(|"""
+                     r"""\b(it|test|describe|suite|context)\.(skip|todo|only)\(|(?<![.\w])(xit|xtest|xdescribe)\(|(?<![.\w])(fit|fdescribe)\(\s*['"`]|"""
+                     r"""\bt\.Skip(f|Now)?\(|\#\[ignore|@Disabled\b|@Ignore\b|\bcollect_ignore""")
+DESELECT_RE = re.compile(r"--(ignore(-glob)?|deselect)\b|addopts.*\s-[km]\b")  # in a file of TEST_CONFIG
+TEST_CONFIG = ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".pytest.ini", "conftest.py", "package.json")
+TEST_DEF = re.compile(r"""^\s*(?:async\s+)?def\s+(test\w*)|^\s*func\s+(Test\w+)|(?<![.\w])(?:it|test)\(\s*['"`]([^'"`]+)""")
+CODE_FILES = [f"*.{x}" for x in "py pyi js jsx mjs cjs ts tsx mts cts vue svelte go rs java kt kts scala cs rb php swift c cc cpp h hpp toml cfg ini".split()]
+CODE_FILES += ["*package.json"]
+NOT_OURS = [":(exclude).agentkit", ":(exclude).claude"]  # an upgrade of the kit is no change of the tests
+MAX_COMMITTED = 6  # lines about test changes in earlier commits of the branch
 
 
 RUFF_EXCLUDE = ["--extend-exclude", ".agentkit", "--extend-exclude", ".claude"]
@@ -78,7 +92,10 @@ def default_ignores(cfg: ak.Cfg, xml: str) -> list[str]:
     custom = ak.as_list(cfg.verify("scope_ignore"))
     pats = custom or [".agentkit/*", ".agentkit.json", f"{cfg.get('notes.dir', 'notes')}/*", "FAILURES.md", ".coverage",
                       ".coverage.*", "coverage.xml"]
-    return [*pats, xml, ".agentkit/logs/*", ".agentkit/state/*", ".agentkit/cache/*", ".agentkit/tmp/*"]
+    skills = cfg.root / ".agentkit" / "skills"  # what the installer writes into .claude/ is no more part of a task than .agentkit/
+    ours = [f".claude/skills/{d.name}/*" for d in skills.iterdir()] if skills.is_dir() else []
+    return [*pats, xml, ".agentkit/logs/*", ".agentkit/state/*", ".agentkit/cache/*", ".agentkit/tmp/*", ".claude/agents/ak-*.md", *ours,
+            "__pycache__/*", "*/__pycache__/*", ".pytest_cache/*", ".ruff_cache/*"]
 
 
 def ignored(path: str, patterns: list[str]) -> bool:
@@ -131,6 +148,7 @@ class Ctx:
         self.root, self.cfg, self.mode, self.args = root, cfg, mode, args
         self.branch = ak.current_branch(root)
         self.base = cfg.base_ref()
+        self.head = ak.git(["rev-parse", "HEAD"], root)[1].strip()
         self.xml = str(cfg.verify("coverage_xml", ".agentkit/coverage.xml"))
         self.ignores = default_ignores(cfg, self.xml)
         self.changed: list[str] = []
@@ -138,6 +156,7 @@ class Ctx:
         self.selected: list[str] = []
         self.narrow = mode == "hook" or args.affected
         self._detected: dict | None = None
+        self.failed = False
 
     @property
     def detected(self) -> dict:
@@ -449,7 +468,7 @@ def stage_tests(ctx: Ctx) -> Res:
         if ctx.narrow:
             cmd = narrow_test_cmd(ctx.root, cmd, tests)
             if cmd is None:
-                return not_checked("the test command cannot be narrowed to affected tests")
+                return not_checked(NOT_NARROWED)
         res = run_shell_stage(ctx, "tests", cmd)
     else:
         res = run_python_tests(ctx, tests)
@@ -460,32 +479,67 @@ def stage_tests(ctx: Ctx) -> Res:
     return res
 
 
-def tamper_check(ctx: Ctx) -> list[str]:
-    """Deleted test files, added skip/xfail markers and removed assertions vs HEAD (staged and unstaged)."""
+def test_changes(root: Path, rev: str) -> list[str]:
+    """What the work tree does to the tests compared with rev: test files deleted or moved away, tests and assertions removed,
+    skip/xfail markers added. The options pin the format of the diff: a user's diff.noprefix, an external diff tool or a
+    `-diff` attribute would otherwise hide a change."""
     notes: list[str] = []
-    for line in ak.git_lines(["diff", "HEAD", "--name-status"], ctx.root):
-        parts = line.split("\t")
-        if len(parts) >= 2 and TEST_PATH.search(parts[-1]) and parts[0].startswith("D"):
-            notes.append(f"test file DELETED: {parts[-1]}")
-    cur = None
-    for line in ak.git_lines(["diff", "HEAD", "-U0"], ctx.root):
-        if line.startswith("+++ b/"):
-            cur = line[6:]
-        elif line.startswith("+") and not line.startswith("+++") and SKIP_RE.search(line):
-            notes.append(f"skip/xfail ADDED in {cur}: {line[1:].strip()[:90]}")
-        elif line.startswith("-") and not line.startswith("---") and cur and TEST_PATH.search(cur) \
-                and re.search(r"\bassert\b|expect\(|assertEqual|assert_eq!", line):
-            notes.append(f"assertion REMOVED in {cur}: {line[1:].strip()[:90]}")
+    for line in ak.git_lines(["diff", "--name-status", "-M", rev, "--", ".", *NOT_OURS], root):
+        code, *names = line.split("\t")
+        if not names or not TEST_PATH.search(names[0]):
+            continue
+        if code.startswith("D"):
+            notes.append(f"test file DELETED: {names[0]}")
+        elif code.startswith("R") and not TEST_PATH.search(names[-1]):
+            notes.append(f"test file MOVED out of the tests: {names[0]} -> {names[-1]}")
+    cur, gone = "", False
+    removed: dict[str, str] = {}
+    added: set[str] = set()
+    for line in ak.git_lines(["diff", "-U0", "-M", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+                              rev, "--", *CODE_FILES, *NOT_OURS], root):
+        head = re.match(r'\+\+\+ (?:"?b/(.*?)"?\t?$|/dev/null)', line)
+        if head:
+            cur, gone = head[1] or "", not head[1]
+        elif gone or line.startswith("---"):
+            continue
+        elif line.startswith("+"):
+            if skips(cur, line[1:]):
+                notes.append(f"skip/xfail ADDED in {cur}: {line[1:].strip()[:90]}")
+            added.update(m[m.lastindex] for m in TEST_DEF.finditer(line[1:]))
+        elif line.startswith("-") and TEST_PATH.search(cur):
+            if re.search(r"\bassert\b|expect\(|assert[A-Z]\w*\(|assert_\w+|\braises\(", line):
+                notes.append(f"assertion REMOVED in {cur}: {line[1:].strip()[:90]}")
+            removed.update({m[m.lastindex]: cur for m in TEST_DEF.finditer(line[1:])})
+    lost = [name for name in removed if name not in added]
+    if len(lost) > len(added - set(removed)):  # as many new names as lost ones: renamed
+        notes += [f"test REMOVED in {removed[name]}: {name[:80]}" for name in lost]
+    for f in ak.git_lines(["ls-files", "--others", "--exclude-standard", "--", ".", *NOT_OURS], root):
+        if TEST_PATH.search(f):
+            notes += [f"skip/xfail ADDED in {f} (new): {x.strip()[:90]}" for x in read(root / f).splitlines() if skips(f, x)]
     return list(dict.fromkeys(notes))
 
 
+def skips(file: str, line: str) -> bool:
+    return bool(SKIP_RE.search(line) or (Path(file).name in TEST_CONFIG and DESELECT_RE.search(line)))
+
+
 def stage_integrity(ctx: Ctx) -> Res:
+    """WARN for changes to tests since HEAD (or --since): nobody has seen them yet. Those in earlier commits of the branch are
+    listed but do not fail the run again: the user was asked when they were new, or finds them here before the merge."""
     if ctx.args.no_guard:
         return Res("SKIP", "--no-guard")
-    notes = tamper_check(ctx)
-    if not notes:
-        return Res("PASS")
-    return Res("WARN", f"{len(notes)} finding(s)", "\n".join("  " + n for n in notes))
+    since = ctx.args.since or "HEAD"
+    if ctx.args.since and ak.git(["rev-parse", "--verify", "-q", f"{since}^{{commit}}"], ctx.root)[0] != 0:
+        return Res("FAIL", detail=f"--since: '{since}' is not a commit")
+    notes = test_changes(ctx.root, since)
+    start = ak.git(["merge-base", ctx.base, "HEAD"], ctx.root)[1].strip() if ctx.base else ""
+    before = [n for n in test_changes(ctx.root, start) if n not in notes] if start and start != ctx.head else []
+    lines = [f"  {n}" for n in notes]
+    if before:
+        lines += [f"  already committed on this branch ({len(before)}):", *(f"    {n}" for n in before[:MAX_COMMITTED])]
+        lines += [f"    (+{len(before) - MAX_COMMITTED} more)"] if len(before) > MAX_COMMITTED else []
+    note = f"{len(notes)} finding(s)" if notes else f"{len(before)} test change(s) in earlier commits" if before else ""
+    return Res("WARN" if notes else "PASS", note, "\n".join(lines))
 
 
 # ---------------------------------------------------------------- changed files the coverage report does not know
@@ -641,8 +695,11 @@ def mentions(text: str, path: str) -> bool:
 
 
 def in_plan(path: str, allowed: list[str]) -> bool:
+    """path is a file of the plan, or lies in a directory of it. On Windows the case of the letters does not matter."""
+    path = path.lower() if ak.IS_NT else path
     for p in allowed:
-        if path == p or (p.endswith("/") and path.startswith(p)) or fnmatch.fnmatchcase(path, p):
+        p = p.lower() if ak.IS_NT else p
+        if path == p or path.startswith(p.rstrip("/") + "/") or fnmatch.fnmatchcase(path, p):
             return True
     return False
 
@@ -657,14 +714,26 @@ def scope_base(ctx: Ctx, plan: Path) -> str:
     return ctx.base
 
 
-def stacked_on(ctx: Ctx, bad: list[str]) -> str:
+def stacked_on(root: Path, branch: str, base: str, bad: list[str]) -> str:
     """The unmerged local branch this one was created from, when it accounts for some of the out-of-plan files; else ""."""
     refs = ak.git_lines(["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "--merged=HEAD",
-                         f"--no-merged={ctx.base}", "refs/heads"], ctx.root)
+                         f"--no-merged={base}", "refs/heads"], root)
     for ref in refs:
-        if ref != ctx.branch and set(bad) & set(ak.git_lines(["diff", "--name-only", f"{ctx.base}...{ref}"], ctx.root)):
+        if ref != branch and set(bad) & set(ak.git_lines(["diff", "--name-only", f"{base}...{ref}"], root)):
             return ref
     return ""
+
+
+def unwritten_tests(ctx: Ctx, names: dict[str, int]) -> dict[str, int]:
+    """The planned tests whose name is in no file of the repository (notes and the kit's own files aside)."""
+    if not names:
+        return {}
+    skip = [f":(exclude){d}" for d in (str(ctx.cfg.get("notes.dir", "notes")).strip("/") or "notes", ".agentkit", ".claude")]
+    found = set()
+    args = [x for n in names for x in ("-e", n)]
+    for line in ak.git_lines(["grep", "--untracked", "-I", "-h", "-o", "-w", "-F", *args, "--", ".", *skip], ctx.root):
+        found.add(line.strip())
+    return {n: s for n, s in names.items() if n not in found}
 
 
 def stage_scope(ctx: Ctx) -> Res:
@@ -676,19 +745,24 @@ def stage_scope(ctx: Ctx) -> Res:
         return Res("SKIP", "plan not applied yet (no task note): run pl apply once the plan is accepted")
     if not ctx.base:
         return Res("FAIL", detail="no base branch found: set notes.base_branch in .agentkit.json")
-    allowed, why = planned_files(plan, tasks / f"{ak.slug(ctx.branch)}.md")
+    # the Stop hook only asks "is this file in the plan at all"; which step is due is a question for vf
+    allowed, why = planned_files(plan, tasks / f"{ak.slug(ctx.branch)}.md", running_steps(ctx.root.as_posix()), every=ctx.mode == "hook")
     if why:
         return Res("FAIL", detail=why)
     logged = branch_decisions(ctx)
     base = scope_base(ctx, plan)
     changed = ctx.changed if base == ctx.base else changed_files(ctx.root, base, ctx.ignores)
     bad = [f for f in changed if not in_plan(f, allowed) and not (logged and mentions(logged, f))]
+    missing = {} if ctx.mode == "hook" else unwritten_tests(ctx, planned_tests(plan, tasks / f"{ak.slug(ctx.branch)}.md", running_steps(ctx.root.as_posix())))
+    if missing and not bad:
+        return Res("FAIL", detail="\n".join([*(f"Planned test not written: {t} (step {n})." for t, n in list(missing.items())[:10]),
+                                              "Write it, or change `Tests:` of that step in the plan and tell the user."]))
     if not bad:
         return Res("PASS", "" if base == ctx.base else f"compared with {base} (Base: in the plan)")
     lines = [f"Out-of-plan file: {f}. Log the reason in the decision log or revert." for f in bad[:10]]
     if len(bad) > 10:
         lines.append(f"(+{len(bad) - 10} more)")
-    parent = stacked_on(ctx, bad) if base == ctx.base else ""
+    parent = stacked_on(ctx.root, ctx.branch, ctx.base, bad) if base == ctx.base else ""
     if parent:
         lines.append(f"This branch was created from {parent}, which is not merged into {ctx.base}. If its files are the ones above, "
                      f"add the line `Base: {parent}` under `# Plan:` in {plan.relative_to(ctx.root).as_posix()}, or merge it first.")
@@ -735,6 +809,57 @@ def select(ctx: Ctx, fail) -> tuple[list[str], str]:
         if ctx.mode == "hook":
             return list(HOOK_DEFAULT), "default Stop stages"
     return list(ALL_STAGES), ""
+
+
+# ---------------------------------------------------------------- the Stop hook's memory
+STOP_STATE = Path(".agentkit") / "state" / "stop.json"  # {"pass": fingerprint of the last PASS, "seen": findings blocked on}
+AGENT_TASKS = ("subagent", "workflow", "teammate")
+
+
+def agents_working(raw: str, root: Path) -> bool:
+    """Subagents are still changing the tree, so there is nothing to judge yet. Claude Code lists what runs in
+    `background_tasks`; an older version does not, and then the wave file of wave.py tells."""
+    try:
+        tasks = json.loads(raw).get("background_tasks")
+    except (ValueError, AttributeError):
+        tasks = None
+    if isinstance(tasks, list):
+        return any(isinstance(t, dict) and t.get("type") in AGENT_TASKS for t in tasks)
+    return bool(running_steps(root.as_posix()))
+
+
+def fingerprint(ctx: Ctx, selected: list[str]) -> str:
+    """Changes when a file the stages read changes: HEAD, the changed files, the config, the plan and the decisions."""
+    tasks, slug = ctx.cfg.notes_dir() / "tasks", ak.slug(ctx.branch or "detached")
+    files = [ctx.root / f for f in ctx.changed] + [ctx.root / ".agentkit.json", tasks / f"{slug}.md", tasks / f"{slug}.plan.md",
+                                                   ctx.cfg.notes_dir() / "decisions.md"]
+    parts = [ctx.branch, ctx.base, *ak.git_lines(["rev-parse", "HEAD", *([ctx.base] if ctx.base else [])], ctx.root), *selected]
+    for f in files:
+        try:
+            st = f.stat()
+            parts.append(f"{f.as_posix()}:{st.st_size}:{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{f.as_posix()}:gone")
+    return hashlib.sha256("\n".join(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def new_findings(ctx: Ctx, rows: list[tuple[str, Res]]) -> bool:
+    """True when a failing stage reports something the hook has not blocked on yet; remembers what it reports now."""
+    lines = {f"{ctx.branch}|{stage}|{re.sub(r'[0-9]+', '#', x.strip())}"[:240]
+             for stage, res in rows if res.status == "FAIL" for x in (res.detail or res.note or "failed").splitlines() if x.strip()}
+    state = load_json(ctx.root / STOP_STATE)
+    seen = [x for x in state.get("seen") or [] if isinstance(x, str)]
+    fresh = lines - set(seen)
+    if fresh:
+        save_stop(ctx.root, {"seen": [*seen, *sorted(fresh)][-1000:]})
+    return bool(fresh)
+
+
+def save_stop(root: Path, state: dict) -> None:
+    try:
+        write_state(root / STOP_STATE, json.dumps(state, indent=1, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # a read-only checkout: the hook then judges every stop
 
 
 # ---------------------------------------------------------------- modes
@@ -850,6 +975,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stages", "--only", dest="stages", metavar="LIST")
     ap.add_argument("--affected", action="store_true")
     ap.add_argument("--detect", action="store_true")
+    ap.add_argument("--since", metavar="REV", help="integrity: also judge the test changes committed after REV (default: HEAD)")
     ap.add_argument("--no-guard", action="store_true", help="skip the integrity stage")
     ap.add_argument("--print-migrated-config", action="store_true", help="print the verify block equal to the current config")
     return ap
@@ -894,11 +1020,19 @@ def main(argv: list[str] | None = None) -> int:
                 bad = "" if found else "  [tool not installed]"
                 print(f"{st:10} {cmd:40} ({why}){bad}")
             return 0
-        ctx.changed = changed_files(root, ctx.base, ctx.ignores)
-        if mode == "hook" and not ctx.changed:
+        if mode == "hook" and agents_working(raw_in, root):
             return 0
+        ctx.changed = changed_files(root, ctx.base, ctx.ignores)
+        mark = ""
+        if mode == "hook":
+            mark = fingerprint(ctx, selected)
+            if not ctx.changed or load_json(root / STOP_STATE).get("pass") == mark:
+                return 0
         say(*cfg.warnings)
-        return run_all(ctx, selected, src, stop_active, fail_rc)
+        rc = run_all(ctx, selected, src, stop_active, fail_rc)
+        if mark and rc == 0 and not ctx.failed:
+            save_stop(root, {"pass": mark})
+        return rc
     except Abort as e:
         return e.rc
 
@@ -924,6 +1058,7 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
         ran |= stage in PROJECT_STAGES and (res.status in ("PASS", "FAIL") or res.note == NO_AFFECTED)
         failed |= res.status == "FAIL"
         warned |= res.status == "WARN"
+    ctx.failed = failed
     for stage, res in rows:
         if res.status == "SKIP" and stage in QUIET and not res.unchecked:
             continue
@@ -955,6 +1090,10 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
     if stop_active:
         say("VERDICT: FAIL (exit 0, not blocking: stop_hook_active is true, this stop was already blocked once) - "
             "report the failing stage to the user")
+        return 0
+    if ctx.mode == "hook" and not new_findings(ctx, rows):
+        say("VERDICT: FAIL (exit 0, not blocking: every finding above was reported at an earlier stop) - it still has to be fixed "
+            "before the work is done")
         return 0
     say(f"VERDICT: FAIL (exit {fail_rc}) - fix the failing stage above and re-run verify.py")
     return fail_rc

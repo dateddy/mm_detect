@@ -21,6 +21,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from collections import defaultdict
@@ -117,7 +118,7 @@ def cmd_big(base: Path, n: int, ignore: set[str]) -> None:
     files.sort(key=lambda f: f.stat().st_size, reverse=True)
     for f in files[:n]:
         lc = sum(1 for _ in f.open("rb"))
-        print(f"~{tok(f.stat().st_size):>6} tok  {lc:>6} lines  {f.relative_to(base)}")
+        print(f"~{tok(f.stat().st_size):>6} tok  {lc:>6} lines  {rel_of(base, f)}")
 
 
 def outline_py(src: str) -> list[str]:
@@ -180,13 +181,13 @@ def cmd_symbols(paths: list[str]) -> int:
         ext = p.suffix.lower()
         fn = outline_py if ext == ".py" else outline_js if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs") \
             else outline_md if ext in (".md", ".rst") else None
-        print(f"{p}  ({len(src.splitlines())} lines, ~{tok(len(src.encode()))} tok)")
+        print(f"{p.as_posix()}  ({len(src.splitlines())} lines, ~{tok(len(src.encode()))} tok)")
         if fn is None:
             print("  (no outliner for this type — use grep -n)")
             continue
         items = fn(src)
         print("\n".join(items) if items else "  (no top-level symbols)")
-        print("  → read a symbol with: sed -n 'START,ENDp' " + str(p))
+        print("  → read a symbol with: sed -n 'START,ENDp' " + shlex.quote(p.as_posix()))
     return rc
 
 
@@ -235,6 +236,12 @@ def module_name(f: Path, roots: list[Path]) -> str | None:
     return ".".join(parts)
 
 
+def module_names(f: Path, roots: list[Path]) -> list[str]:
+    """Every dotted name f can be imported by, the likeliest first: src/x.py is `x` with src/ on the path, and `src.x` from the root."""
+    names = (module_name(f, [r]) for r in sorted((r for r in roots if r in f.parents), key=lambda r: -len(r.parts)))
+    return [n for n in names if n]
+
+
 def parse_imports(f: Path, mod: str) -> tuple[set[str], list[tuple[int, str]]]:
     """Candidate dotted names a file imports + dynamic imports we cannot trace. Never executes code."""
     try:
@@ -277,7 +284,10 @@ class Graph:
                             if f.suffix == ".py" and not (set(f.relative_to(root).parts[:-1]) & ignore))
         roots = module_roots(root, self.files)
         self.mod = {f: module_name(f, roots) for f in self.files}
-        index = {m: f for f, m in self.mod.items() if m}
+        self.index: dict[str, Path] = {m: f for f, m in self.mod.items() if m}
+        for f in self.files:
+            for name in module_names(f, roots):
+                self.index.setdefault(name, f)
         self.imports: dict[Path, set[Path]] = {f: set() for f in self.files}
         self.importers: dict[Path, set[Path]] = {f: set() for f in self.files}
         self.notes: dict[Path, list[tuple[int, str]]] = {}
@@ -288,7 +298,7 @@ class Graph:
             for c in cands:
                 parts = c.split(".")
                 for i in range(1, len(parts) + 1):  # importing a.b.c also runs a/__init__ and a/b/__init__
-                    tgt = index.get(".".join(parts[:i]))
+                    tgt = self.index.get(".".join(parts[:i]))
                     if tgt and tgt != f:
                         self.imports[f].add(tgt)
                         self.importers[tgt].add(f)
@@ -298,7 +308,7 @@ class Graph:
             if cand.is_file():
                 cand = cand.resolve()
                 return cand if cand in self.imports else None
-        return next((f for f, m in self.mod.items() if m == s), None)
+        return self.index.get(s)
 
 
 def bfs(starts: list[Path], adj: dict[Path, set[Path]], hops: int, root: Path) -> dict[Path, int]:
