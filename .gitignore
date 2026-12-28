@@ -78,3 +78,7 @@ htmlcov/
 .env
 .env.local
 config.local.yaml
+# agent task notes (personal)
+/notes/tasks/
+.agentkit/coverage.xml
+.agentkit/scripts/__pycache__/
