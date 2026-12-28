@@ -65,7 +65,11 @@ Chưa có bằng chứng nào rằng phần neural hoặc VLM vượt bản CPU.
 **Thời gian (ước lượng, chưa đo trên GPU thật):** check khoảng 30 phút, pilot 4–6 giờ, full 16–24 giờ. Mỗi lần chạy in thời gian và VRAM thật, nên sau pilot sẽ tính lại được.
 
 ```bash
-git clone -b claude/project-thread-ls3tmg https://github.com/dateddy/mm_detect.git && cd mm_detect
+# Cách 1: chép mm_detect_v2.zip lên VM
+unzip mm_detect_v2.zip && cd mm_detect
+# Cách 2, khi nhánh đã có trên GitHub:
+#   git clone -b claude/project-thread-ls3tmg https://github.com/dateddy/mm_detect.git && cd mm_detect
+
 pip install -r requirements-v2.txt
 
 # Từ máy local, chép 2 thứ lên VM (khoảng 2 GB):
