@@ -1,0 +1,89 @@
+# FB Ads bản v2: dữ liệu sạch, baseline mới, method đề xuất và cách chạy GPU
+
+- **Ngày:** 2026-12-28
+- **Code:** `projects/fb_ads_vn/adapter/{text_v2,splits_v2,table_v2,creative_crop,neural_v2,evaluation_v2,score_store}.py`, `projects/fb_ads_vn/scripts/*_v2.*`, `run_cpu_baselines.py`, `configs/v2/`
+- **Thay thế:** `BRAIN/06_GPU_RUNBOOK.md` §1 (ablation FB Ads cũ). Không chạy §1 nữa, vì nó huấn luyện trên text, ảnh và metadata đang lỗi. §2 (GossipCop) không đổi.
+- **Quyết định của dat:** paper lấy dữ liệu và cách đánh giá làm đóng góp chính, method là phần cải thiện thêm.
+
+## 1. Lỗi dữ liệu mới tìm thấy
+
+678 quảng cáo có "text" là thông báo xử phạt của Meta (ví dụ "This ad was run by an account or Page we later disabled..."), không phải nội dung quảng cáo. 669 trong số đó mang nhãn 1 (98,7%). Text này gần như viết sẵn đáp án, nên v2 loại toàn bộ. Trong cách chia cũ, chúng nằm ở cả train (361), val (243) và test (74), nên mọi số cũ đều bị ảnh hưởng.
+
+Ảnh chụp màn hình của các quảng cáo này cũng hiện thông báo đó. `creative_crop.py` nhận ra màn hình thông báo, màn hình lỗi trình duyệt và cắt riêng ảnh quảng cáo. Mới thử được trên 18 ảnh có sẵn (đúng cả 18 khi xem bằng mắt), nên phải xem `image_report.json` sau khi chạy trên toàn bộ ảnh.
+
+## 2. Dữ liệu và cách chia v2
+
+| | |
+|---|---|
+| Quảng cáo | 15.993 (59,3% nhãn 1) |
+| Text khác nhau | 3.350 |
+| Page | 2.427 |
+| Cách chia chính | 5 fold theo page. Bỏ khỏi train mọi quảng cáo có text gần giống (cosine TF-IDF ký tự ≥ 0,8) val hoặc test |
+| Cách chia phụ | Theo thời gian: train cũ nhất, test mới nhất |
+| Khi có ảnh | Bỏ thêm quảng cáo train có ảnh gần giống val hoặc test (dHash 256 bit, lệch ≤ 12 bit) |
+
+Giá phải trả là train chỉ còn khoảng 4.500–5.300 quảng cáo mỗi fold, và tỷ lệ nhãn 1 của train (0,70–0,74) cao hơn test (0,593).
+
+Metadata v2 có 33 cột: 15 cột thiết lập phân phối, 13 cột phong cách text tính trên text gốc, 5 cột lịch sử page chỉ nhìn các quảng cáo trước đó của chính page (không dùng nhãn).
+
+## 3. Kết quả CPU
+
+Trung bình 5 fold. "Mỗi text một lần" nghĩa là các quảng cáo trùng text chia nhau một phiếu. Bảng đầy đủ có khoảng tin cậy: `projects/fb_ads_vn/results_v2/`.
+
+| Cách làm | F1-macro | AUC | F1 mỗi text một lần | AUC mỗi text một lần |
+|---|---|---|---|---|
+| TF-IDF từ + LR | 0,726 | 0,827 | 0,724 | 0,808 |
+| TF-IDF ký tự + LR | 0,734 | 0,827 | 0,727 | 0,809 |
+| GBDT metadata | 0,750 | 0,829 | 0,717 | 0,796 |
+| Random forest metadata | 0,771 | 0,854 | 0,739 | 0,817 |
+| **Text + metadata, trọng số bằng nhau** | **0,781** | **0,872** | **0,759** | **0,843** |
+| Chỉ tên page (đường tắt, báo riêng) | 0,837 | 0,877 | 0,697 | 0,755 |
+
+- So với random forest, bản kết hợp tăng AUC +0,019 [+0,003; +0,036] và AUC mỗi text một lần +0,026 [+0,014; +0,040]. F1 tăng +0,010 nhưng khoảng tin cậy [−0,012; +0,035] còn chứa 0.
+- So với TF-IDF ký tự, F1 tăng +0,047 [+0,017; +0,076].
+- Đã thử hai cách kết hợp khác trước khi chốt: trung bình logit (F1 0,796, AUC 0,876) và stacking bằng dự đoán ngoài fold (0,795, 0,874). Chốt cách chuẩn hóa điểm rồi cộng đều vì nó không có tham số và nhận được điểm của mọi model. Không chọn theo điểm test.
+- Tên page là đường tắt mạnh ngay cả với page chưa từng thấy. Nó không nằm trong bất kỳ model nào, chỉ báo riêng.
+
+**Theo thời gian:** bản kết hợp có AUC 0,887 nhưng F1 chỉ 0,639, thua random forest (AUC 0,881, F1 0,787). Xếp hạng vẫn tốt, còn ngưỡng thì hỏng: val chỉ có 438 quảng cáo với 68% nhãn 1, trong khi test có 40%. Đây là một điểm cần nói rõ trong paper. Ở cách chia này nên lấy AUC làm chỉ số chính.
+
+## 4. Method đề xuất
+
+Mỗi nguồn có một chuyên gia riêng, huấn luyện riêng, rồi cộng điểm với trọng số bằng nhau:
+
+    full_v2 = text (BGE-M3 fine-tune) + ảnh (SigLIP2 trên creative đã cắt) + metadata (random forest) + VLM (Qwen3-VL LoRA)
+
+Lý do: kết quả CPU cho thấy text và metadata bổ sung nhau, và trọng số học được không hơn trọng số bằng nhau. Danh sách này được chốt **trước** khi có số GPU.
+
+Bản một mạng duy nhất để so sánh là `experts` trong `neural_v2.py`: mỗi nguồn có logit và loss riêng, trọng số theo từng mẫu, bằng 0 khi thiếu nguồn. Ablation: bỏ loss riêng, bỏ modality dropout, bỏ ảnh. Đối thủ: concat (kiểu SpotFake), max (kiểu MDVT), GMU, concat + đối kháng page (kiểu EANN), cùng encoder và cùng ngân sách. Đây là bản cài lại ý tưởng fusion, không phải tái lập nguyên bản các paper đó.
+
+Chưa có bằng chứng nào rằng phần neural hoặc VLM vượt bản CPU. Bước `pilot` là để trả lời câu đó.
+
+## 5. Chạy trên VM
+
+**Cấu hình:** 1 GPU 48 GB (RTX A6000, L40S hoặc tương đương), RAM 32 GB, đĩa 100 GB, Ubuntu có sẵn CUDA và PyTorch ≥ 2.6. GPU 24 GB có thể đủ nếu đặt `VLM_BATCH=1 VLM_ACCUMULATE=16`, nhưng chưa thử.
+
+**Thời gian (ước lượng, chưa đo trên GPU thật):** check khoảng 30 phút, pilot 4–6 giờ, full 16–24 giờ. Mỗi lần chạy in thời gian và VRAM thật, nên sau pilot sẽ tính lại được.
+
+```bash
+git clone -b claude/project-thread-ls3tmg https://github.com/dateddy/mm_detect.git && cd mm_detect
+pip install -r requirements-v2.txt
+
+# Từ máy local, chép 2 thứ lên VM (khoảng 2 GB):
+#   projects/fb_ads_vn/data/raw/ads_vietnam_clean.csv
+#   projects/fb_ads_vn/data/raw/ad_images/
+
+bash projects/fb_ads_vn/scripts/run_gpu_v2.sh check    # phải in CHECK PASSED
+nohup bash projects/fb_ads_vn/scripts/run_gpu_v2.sh pilot > pilot.log 2>&1 &
+```
+
+Sau `check`, xem `data/processed_v2/image_report.json`: tỷ lệ ảnh `ok` và `auc_of_having_a_picture`. Nếu AUC này cao hơn 0,5 nhiều thì việc thiếu ảnh cũng là đường tắt và phải báo riêng.
+
+**Sau pilot, đi tiếp hay dừng:** chỉ chạy `full` nếu `full_v2` hoặc `neural_experts` hơn `cpu_text_meta` về AUC và AUC mỗi text một lần. Bảng do script in ra đã so mọi cách với `cpu_text_meta`, kèm khoảng tin cậy. Nếu không hơn, giữ bản CPU làm method và dồn sức vào nhãn.
+
+Bị ngắt thì chạy lại đúng lệnh cũ, phần đã xong được bỏ qua. Chép về: `projects/fb_ads_vn/results_v2/` và `projects/fb_ads_vn/data/processed_v2/predictions/`. Không commit thư mục `data/`.
+
+## 6. Còn mở
+
+1. Nhãn chưa có định nghĩa bằng văn bản. `configs/v2/vlm_prompt.txt` đang dùng định nghĩa tạm do Claude viết, ảnh hưởng trực tiếp tới VLM zero-shot.
+2. 84 text mang cả hai nhãn (đếm ở v1).
+3. Chọn ngưỡng khi tỷ lệ nhãn thay đổi theo thời gian.

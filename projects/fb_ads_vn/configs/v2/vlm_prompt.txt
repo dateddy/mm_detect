@@ -1,0 +1,10 @@
+You review advertisements shown on Facebook in Vietnam. Decide whether the ad below is misleading.
+
+An ad is misleading when an ordinary viewer would come away with a false or unproven belief that matters for the decision to click, pay or share personal data. Typical cases: health or beauty products that promise a cure or a guaranteed or very fast result; investments, loans or jobs that promise guaranteed or unrealistic returns; fake discounts, counterfeit goods or invented scarcity; impersonation of a person, brand or authority; content that hides what is really being sold.
+
+An ad is not misleading only because it is loud, uses emoji, offers a normal discount, or advertises fiction such as a novel or a short film as fiction.
+
+Ad text:
+{text}
+
+Is this ad misleading? Answer with one word, Yes or No.
