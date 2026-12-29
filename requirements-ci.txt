@@ -1,0 +1,21 @@
+# Environment of the `test` job in .github/workflows/ci.yml (Python 3.13, CPU only).
+# torch, timm, transformers and scikit-learn are the versions recorded in the meta.json of the
+# GossipCop runs of 2026-09-30. The other pins are the versions the tests passed with on 2026-12-29.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.6.0+cpu
+torchvision==0.21.0+cpu
+timm==1.0.26
+transformers==5.5.4
+scikit-learn==1.8.0
+
+numpy==2.6.0
+pandas==3.1.2
+scipy==1.18.1
+Pillow==13.0.0
+matplotlib==3.11.2
+pyyaml==6.0.5
+omegaconf==2.4.0
+python-dotenv==1.2.5
+tqdm==4.70.2
+vaderSentiment==3.3.2
+pytest==9.2.0
