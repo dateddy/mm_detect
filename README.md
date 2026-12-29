@@ -161,13 +161,13 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-**Key dependencies:**
+**Key dependencies** (Python 3.11 or later):
 
 ```
-torch>=2.1.0
-transformers>=4.38.0
-timm>=0.9.12
-scikit-learn>=1.3.0
+torch==2.6.0
+transformers==5.5.4
+timm==1.0.26
+scikit-learn==1.8.0
 pandas>=2.0.0
 numpy>=1.24.0
 Pillow>=10.0.0
