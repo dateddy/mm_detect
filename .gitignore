@@ -44,6 +44,8 @@ env/
 # Data (any project)
 **/data/raw/
 **/data/processed/
+**/data/processed_v2/
+**/data/processed_shortcuts/
 **/data/embeddings/
 
 # Outputs
@@ -82,3 +84,6 @@ config.local.yaml
 /notes/tasks/
 .agentkit/coverage.xml
 .agentkit/scripts/__pycache__/
+
+# Relabelling sheets hold ad texts
+relabel/

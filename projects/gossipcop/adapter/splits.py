@@ -12,9 +12,9 @@ def normalize_title(title: str) -> str:
     return " ".join(title.split())
 
 
-def assign_duplicate_groups(df: pd.DataFrame, url_col: str | None = None) -> pd.Series:
+def assign_duplicate_groups(df: pd.DataFrame, url_col: str | None = None, body_col: str | None = None) -> pd.Series:
     """
-    Connected components over "same normalized title" and "same URL" links.
+    Connected components over "same normalized title", "same URL" and "same body" links.
 
     Rows sharing a title or a URL end up in one group so a split never sees
     the same article on both sides.
@@ -42,6 +42,9 @@ def assign_duplicate_groups(df: pd.DataFrame, url_col: str | None = None) -> pd.
     union_by(df["title"].fillna("").map(normalize_title).tolist())
     if url_col is not None:
         union_by(df[url_col].fillna("").str.strip().str.lower().tolist())
+
+    if body_col is not None:
+        union_by(df[body_col].fillna("").map(normalize_title).tolist())
 
     roots = [find(i) for i in range(len(df))]
     _, group_ids = np.unique(roots, return_inverse=True)
