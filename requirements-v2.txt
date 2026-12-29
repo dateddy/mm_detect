@@ -1,0 +1,17 @@
+# Version 2 of the Facebook ads study (projects/fb_ads_vn, *_v2 scripts).
+# The model code was tested with torch 2.16.0 and exactly the two pins below.
+torch>=2.6
+torchvision
+transformers==5.27.1
+peft==0.22.0
+accelerate
+sentencepiece
+protobuf
+numpy
+pandas>=2.0
+scikit-learn>=1.5
+pillow>=10
+pyyaml
+matplotlib
+openpyxl
+pytest

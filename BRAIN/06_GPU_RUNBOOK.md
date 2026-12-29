@@ -5,6 +5,8 @@ Các phần việc không cần GPU (code, data prep, smoke test CPU) được l
 
 Trạng thái: ⏳ chờ Phase B xong.
 
+> **2026-12-28:** §1 (FB Ads) đã được thay bằng `BRAIN/10_FB_ADS_V2.md` §5. Không chạy §1.
+
 ---
 
 ## 0. Chuẩn bị VM

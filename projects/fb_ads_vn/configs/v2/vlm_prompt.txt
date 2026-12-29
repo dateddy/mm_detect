@@ -1,0 +1,13 @@
+You review advertisements shown on Facebook in Vietnam. Decide whether the ad below is misleading.
+
+The people who labelled these ads agreed on kinds of ads that count as misleading. Examples of these kinds:
+- cosmetic surgery and beauty treatments sold with misleading claims;
+- medicines and health products sold with misleading claims;
+- fake discounts, such as an invented original price or a false clearance sale;
+- a page that pretends to be the official page of a brand, clinic, shop or person.
+The list is not complete: other ads that would mislead a viewer in a similar way also count.
+{page}
+Ad text:
+{text}
+
+Is this ad misleading? Answer with one word, Yes or No.

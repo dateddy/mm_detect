@@ -1,0 +1,33 @@
+# One entry per fine-tuned method of the version 2 study. Settings that are left
+# out take the defaults in adapter/neural_v2.py.
+
+_models:
+  xlmr: &xlmr xlm-roberta-large
+  visobert: &visobert uitnlp/visobert
+  bge: &bge BAAI/bge-m3
+  siglip: &siglip google/siglip2-base-patch16-224
+
+# --- single modalities ------------------------------------------------------
+text_visobert:   {inputs: [text], text_model: *visobert, encoder_lr: 3.0e-5}
+text_xlmr:       {inputs: [text], text_model: *xlmr, encoder_lr: 1.0e-5, batch_size: 16}
+text_bge:        {inputs: [text], text_model: *bge, encoder_lr: 1.0e-5, batch_size: 16}
+image_siglip:    {inputs: [image], image_model: *siglip, encoder_lr: 1.0e-5}
+meta_mlp:        {inputs: [meta], epochs: 30, patience: 6, head_lr: 1.0e-3, max_copies: 1000}
+
+# --- joint fusion baselines, same encoders as the proposed model --------------
+joint_concat: &joint
+  inputs: [text, image, meta]
+  text_model: *bge
+  image_model: *siglip
+  encoder_lr: 1.0e-5
+  batch_size: 16
+  modality_dropout: 0.0
+joint_max:       {<<: *joint, fusion: max}
+joint_gmu:       {<<: *joint, fusion: gmu}
+joint_eann:      {<<: *joint, adversary: page}
+
+# --- proposed fusion and its ablations ---------------------------------------
+experts:              {<<: *joint, fusion: experts, modality_dropout: 0.15}
+experts_no_own_loss:  {<<: *joint, fusion: experts, modality_dropout: 0.15, expert_loss_weight: 0.0}
+experts_no_dropout:   {<<: *joint, fusion: experts}
+experts_no_image:     {<<: *joint, fusion: experts, modality_dropout: 0.15, inputs: [text, meta]}
